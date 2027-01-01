@@ -1,0 +1,42 @@
+# Local scratch, decompiled game reference, sandboxes & backups
+local/
+backup/
+tools/ilspy_*/
+
+# Shipped binary mod drops (not editable source)
+/COTL_MP_Steam/
+/xhayper-COTL_API-*/
+*.dll
+*.pdb
+*.exe
+*.zip
+
+# Machine-specific settings, credentials and private game data
+.env
+.env.*
+!.env.example
+*.pfx
+*.pem
+*.key
+*.sav
+/BepInEx/
+/Cult Of The Lamb_Data/
+/.idea/
+
+# .NET build artifacts
+**/bin/
+**/obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+TestResults/
+
+# Runtime logs, Flight Recorder traces & crash dumps
+*.log
+*.jsonl
+*.dmp
+*.tmp
+__pycache__/
+*.pyc

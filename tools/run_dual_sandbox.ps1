@@ -1,0 +1,723 @@
+#requires -Version 5.1
+<#
+.SYNOPSIS
+    Isolated 1-PC dual-instance Host + Guest sandbox launcher for COTL-COOP Layer 2 QA.
+.DESCRIPTION
+    Prepares read-only junction/hardlink sandboxes under local/sandbox/{host,guest}
+    with stripped boot.config (removing single-instance=), isolated saves_root,
+    isolated BepInEx configs/logs, optional tools/udp_chaos_proxy.py, strict PID
+    tracking, log/exception auditing, and tools/flight_diff.py verification.
+
+    NEVER modifies the Steam game install or the user's AppData\LocalLow saves.
+#>
+[CmdletBinding()]
+param(
+    [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Cult of the Lamb",
+    [string]$RepoDir = "",
+    [string]$SandboxRoot = "",
+    [ValidateSet("Release", "Debug")]
+    [string]$BuildConfig = "Release",
+    [switch]$PrepareOnly,
+    [ValidateSet("S01_HandshakeAndBaseSync","S00_MainMenu","S02_BaseDoors","S03_DungeonEntry","S04_Revive","S05_CultReturn","S06_BaseResources","S07_EnemyVisibility")]
+    [string]$Scenario = "S01_HandshakeAndBaseSync",
+    [switch]$Chaos,
+    [double]$RttMs = 120.0,
+    [double]$JitterMs = 25.0,
+    [double]$LossPct = 5.0,
+    [double]$ReorderPct = 5.0,
+    [double]$DupPct = 2.0,
+    [int]$Seed = 2027,
+    [int]$TimeoutSeconds = 150,
+    [string]$SaveFixtureDir = "",
+    [ValidateRange(0,9)][int]$SaveSlot = 0,
+    [switch]$KeepRunning
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($RepoDir)) {
+    $RepoDir = Split-Path -Parent $PSScriptRoot
+}
+if ([string]::IsNullOrWhiteSpace($SandboxRoot)) {
+    $SandboxRoot = Join-Path $RepoDir "local\sandbox"
+}
+
+$HostPort = 27770
+$GuestPort = 27771
+$ProxyHostPort = 27772
+$ProxyGuestPort = 27773
+$HostBridgePort = 27801
+$GuestBridgePort = 27802
+$LockFile = Join-Path $SandboxRoot ".slot.lock"
+
+function Assert-PathInsideSandbox {
+    param([string]$TargetPath, [string]$AllowedRoot)
+    $fullTarget = [System.IO.Path]::GetFullPath($TargetPath)
+    $fullRoot = [System.IO.Path]::GetFullPath($AllowedRoot).TrimEnd('\') + '\'
+    if (-not $fullTarget.StartsWith($fullRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing write outside sandbox root: $fullTarget"
+    }
+}
+
+function Acquire-SlotLock {
+    New-Item -ItemType Directory -Force -Path $SandboxRoot | Out-Null
+    $script:slotLock = [System.IO.File]::Open($LockFile, 'OpenOrCreate', 'ReadWrite', 'None')
+}
+
+function Release-SlotLock {
+    if ($script:slotLock) { $script:slotLock.Dispose() }
+}
+
+function Ensure-Junction {
+    param([string]$LinkPath, [string]$TargetPath)
+    Assert-PathInsideSandbox -TargetPath $LinkPath -AllowedRoot $SandboxRoot
+    if (-not (Test-Path $TargetPath)) {
+        throw "Missing source directory for junction: $TargetPath"
+    }
+    if (Test-Path $LinkPath) {
+        $item = Get-Item -LiteralPath $LinkPath -Force
+        if ($item.LinkType -eq 'Junction' -and $item.Target -contains $TargetPath) {
+            return
+        }
+        throw "Unexpected existing directory or junction at $LinkPath"
+    }
+    New-Item -ItemType Junction -Path $LinkPath -Target $TargetPath | Out-Null
+}
+
+function Ensure-HardLinkOrCopy {
+    param([string]$LinkPath, [string]$SourcePath)
+    Assert-PathInsideSandbox -TargetPath $LinkPath -AllowedRoot $SandboxRoot
+    if (-not (Test-Path $SourcePath)) {
+        throw "Missing source file: $SourcePath"
+    }
+    if (Test-Path $LinkPath) {
+        $existingFile = Get-Item -LiteralPath $LinkPath
+        $sourceFile = Get-Item -LiteralPath $SourcePath
+        if ($existingFile.Length -eq $sourceFile.Length -and $existingFile.LastWriteTimeUtc -eq $sourceFile.LastWriteTimeUtc) { return }
+        Remove-Item -Force -LiteralPath $LinkPath
+    }
+    try {
+        New-Item -ItemType HardLink -Path $LinkPath -Target $SourcePath | Out-Null
+    }
+    catch {
+        Copy-Item -LiteralPath $SourcePath -Destination $LinkPath -Force
+    }
+}
+
+function Write-StrippedBootConfig {
+    param([string]$SourceBootConfig, [string]$DestBootConfig)
+    Assert-PathInsideSandbox -TargetPath $DestBootConfig -AllowedRoot $SandboxRoot
+    if (Test-Path $DestBootConfig) {
+        Remove-Item -Force -LiteralPath $DestBootConfig
+    }
+    $lines = Get-Content -LiteralPath $SourceBootConfig
+    $filtered = @()
+    foreach ($line in $lines) {
+        if ($line -match "^\s*single-instance\s*=") {
+            continue
+        }
+        $filtered += $line
+    }
+    [System.IO.File]::WriteAllLines($DestBootConfig, $filtered, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Prepare-SandboxInstance {
+    param(
+        [string]$Role,
+        [string]$ModOutDir,
+        [string]$ModAssetsDir
+    )
+    $instDir = Join-Path $SandboxRoot $Role
+    $dataDir = Join-Path $instDir "Cult Of The Lamb_Data"
+    $bepDir = Join-Path $instDir "BepInEx"
+    $logsDir = Join-Path $instDir "logs"
+    $savesRoot = Join-Path $instDir "saves_root"
+
+    New-Item -ItemType Directory -Force -Path $instDir, $dataDir, $bepDir, $logsDir, (Join-Path $savesRoot "saves"), (Join-Path $savesRoot "backup") | Out-Null
+
+    # Read-only directory junctions (multi-GB game assets untouched)
+    Ensure-Junction -LinkPath (Join-Path $instDir "MonoBleedingEdge") -TargetPath (Join-Path $GameDir "MonoBleedingEdge")
+    foreach ($sub in @("Managed", "Plugins", "Resources", "StreamingAssets")) {
+        Ensure-Junction -LinkPath (Join-Path $dataDir $sub) -TargetPath (Join-Path $GameDir "Cult Of The Lamb_Data\$sub")
+    }
+
+    # Hardlink root executables/DLLs (or copy fallback across volumes)
+    foreach ($rootFile in @("Cult Of The Lamb.exe", "UnityPlayer.dll", "UnityCrashHandler64.exe", "winhttp.dll", ".doorstop_version")) {
+        $src = Join-Path $GameDir $rootFile
+        if (Test-Path $src) {
+            Ensure-HardLinkOrCopy -LinkPath (Join-Path $instDir $rootFile) -SourcePath $src
+        }
+    }
+
+    # Hardlink all top-level Data files EXCEPT boot.config
+    $srcDataDir = Join-Path $GameDir "Cult Of The Lamb_Data"
+    Get-ChildItem -LiteralPath $srcDataDir -File | ForEach-Object {
+        if ($_.Name -ieq "boot.config") {
+            return
+        }
+        Ensure-HardLinkOrCopy -LinkPath (Join-Path $dataDir $_.Name) -SourcePath $_.FullName
+    }
+
+    # Private writable boot.config with single-instance= stripped!
+    Write-StrippedBootConfig -SourceBootConfig (Join-Path $srcDataDir "boot.config") -DestBootConfig (Join-Path $dataDir "boot.config")
+
+    # Private steam_appid.txt and doorstop_config.ini
+    Copy-Item -LiteralPath (Join-Path $GameDir "steam_appid.txt") -Destination (Join-Path $instDir "steam_appid.txt") -Force
+    Copy-Item -LiteralPath (Join-Path $GameDir "doorstop_config.ini") -Destination (Join-Path $instDir "doorstop_config.ini") -Force
+
+    # Private writable BepInEx layout
+    foreach ($sub in @("core", "config", "patchers")) {
+        $srcBep = Join-Path $GameDir "BepInEx\$sub"
+        $dstBep = Join-Path $bepDir $sub
+        if (Test-Path $srcBep) {
+            New-Item -ItemType Directory -Force -Path $dstBep | Out-Null
+            Copy-Item -Path (Join-Path $srcBep "*") -Destination $dstBep -Recurse -Force
+        }
+    }
+
+    $pluginsDst = Join-Path $bepDir "plugins"
+    New-Item -ItemType Directory -Force -Path $pluginsDst | Out-Null
+
+    # Copy COTL_API plugin
+    $cotlApiSrc = Join-Path $GameDir "BepInEx\plugins\io.github.xhayper.COTL_API"
+    if (Test-Path $cotlApiSrc) {
+        $cotlApiDst = Join-Path $pluginsDst "io.github.xhayper.COTL_API"
+        New-Item -ItemType Directory -Force -Path $cotlApiDst | Out-Null
+        Copy-Item -Path (Join-Path $cotlApiSrc "*") -Destination $cotlApiDst -Recurse -Force
+    }
+
+    # Deploy built COTL_MP_Steam.dll + COTL_MP_Steam.Core.dll + Assets into sandbox ONLY
+    $modDst = Join-Path $pluginsDst "COTL_MP_Steam"
+    New-Item -ItemType Directory -Force -Path $modDst | Out-Null
+    $builtDll = Join-Path $ModOutDir "COTL_MP_Steam.dll"
+    if (-not (Test-Path $builtDll)) {
+        throw "Built mod DLL not found: $builtDll. Run 'dotnet build COTL-COOP.slnx -c $BuildConfig' first."
+    }
+    Copy-Item -LiteralPath $builtDll -Destination (Join-Path $modDst "COTL_MP_Steam.dll") -Force
+
+    $coreDll = Join-Path $ModOutDir "COTL_MP_Steam.Core.dll"
+    Copy-Item -LiteralPath $coreDll -Destination (Join-Path $modDst "COTL_MP_Steam.Core.dll") -Force
+
+    if (Test-Path $ModAssetsDir) {
+        $assetsDst = Join-Path $modDst "Assets"
+        New-Item -ItemType Directory -Force -Path $assetsDst | Out-Null
+        Copy-Item -Path (Join-Path $ModAssetsDir "*") -Destination $assetsDst -Recurse -Force
+    }
+
+    # Clean stale per-run logs
+    $oldLogs = @(Get-ChildItem -LiteralPath $logsDir -File -Filter "*.jsonl")
+    $oldLogs += @(Get-Item -LiteralPath (Join-Path $logsDir "chaos_stats.json"), (Join-Path $logsDir "chaos.stop") -ErrorAction SilentlyContinue)
+    $oldLogs += @(Get-Item -LiteralPath (Join-Path $bepDir "LogOutput.log"), (Join-Path $logsDir "Player.log") -ErrorAction SilentlyContinue)
+    if ($oldLogs.Count) {
+        $archive = Join-Path $logsDir (Get-Date -Format 'yyyyMMdd_HHmmss_fff')
+        New-Item -ItemType Directory -Path $archive | Out-Null
+        foreach ($file in $oldLogs) { Move-Item -LiteralPath $file.FullName -Destination $archive }
+    }
+
+    # Optional seed saves for host
+    if ($Role -eq "host" -and -not [string]::IsNullOrWhiteSpace($SaveFixtureDir)) {
+        if (!(Test-Path -LiteralPath $SaveFixtureDir -PathType Container)) { throw "Save fixture directory not found." }
+        Copy-Item -Path (Join-Path $SaveFixtureDir "*") -Destination (Join-Path $savesRoot "saves") -Recurse -Force
+    }
+
+    # Verify boot.config has no single-instance=
+    $verifyBoot = Get-Content -LiteralPath (Join-Path $dataDir "boot.config") -Raw
+    if ($verifyBoot -match "single-instance") {
+        throw "Sandbox $Role boot.config still contains single-instance!"
+    }
+
+    return $instDir
+}
+
+function Audit-InstanceLogs {
+    param([string]$Role, [string]$InstDir)
+    $issues = @()
+    $bepLog = Join-Path $InstDir "BepInEx\LogOutput.log"
+    $playerLog = Join-Path $InstDir "logs\Player.log"
+
+    if (Test-Path $bepLog) {
+        $lines = Get-Content -LiteralPath $bepLog
+        foreach ($ln in $lines) {
+            if ($ln -match "Could not find method for type" -or $ln -match "NullReferenceException" -or $ln -match "\[Error\s*:") {
+                $issues += "[$Role BepInEx] $ln"
+            }
+        }
+    }
+    else {
+        $issues += "[$Role BepInEx] Missing LogOutput.log"
+    }
+
+    if (Test-Path $playerLog) {
+        $pLines = Get-Content -LiteralPath $playerLog
+        $nreCount = ($pLines | Select-String -SimpleMatch "NullReferenceException" | Measure-Object).Count
+        if ($nreCount -gt 0) {
+            $issues += "[$Role Player.log] Found $nreCount NullReferenceException occurrences"
+        }
+        foreach ($line in $pLines) {
+            if ($line -match '^UnityEngine\.AddressableAssets\.InvalidKeyException: .*Key=Assets/Resources_moved/LaptureRegular\.asset$') {
+                Write-Warning "[$Role Player.log] Missing vanilla font LaptureRegular.asset"
+            } elseif ($line -match 'Player GotoAndStop Timed out|walk order from the host overran|^[\w.]+(Exception|Error):|^Exception:') {
+                $issues += "[$Role Player.log] $line"
+            }
+        }
+    } else {
+        $issues += "[$Role Player.log] Missing Player.log"
+    }
+    return $issues
+}
+
+function Invoke-BridgeCommand {
+    param([int]$Port, [string]$Command, [int]$TimeoutMs = 3000)
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $ar = $client.BeginConnect("127.0.0.1", $Port, $null, $null)
+        if (-not $ar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) {
+            return $null
+        }
+        $client.EndConnect($ar)
+        $stream = $client.GetStream()
+        $stream.ReadTimeout = $TimeoutMs
+        $stream.WriteTimeout = $TimeoutMs
+        $writer = New-Object System.IO.StreamWriter($stream, (New-Object System.Text.UTF8Encoding($false)))
+        $writer.AutoFlush = $true
+        $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)
+        $writer.WriteLine($Command)
+        $line = $reader.ReadLine()
+    }
+    catch {
+        return $null
+    }
+    finally {
+        $client.Close()
+    }
+    if (!$line) { return $null }
+    $reply = ConvertFrom-Json -InputObject $line
+    if ($reply.ok -ne $true) { throw "DevBridge $Port rejected $Command ($line)" }
+    return $reply
+}
+
+function Get-PlanarDistance($A, $B) {
+    $dx = $A[0] - $B[0]
+    $dy = $A[1] - $B[1]
+    return [Math]::Sqrt($dx * $dx + $dy * $dy)
+}
+
+$slotLock = $null
+$spawnedPids = New-Object System.Collections.Generic.List[int]
+
+try {
+    if (-not (Test-Path (Join-Path $GameDir "Cult Of The Lamb.exe"))) {
+        throw "Game executable not found under GameDir: $GameDir"
+    }
+
+    Acquire-SlotLock
+
+    $modOutDir = Join-Path $RepoDir "src\COTL_MP_Steam\bin\$BuildConfig\netstandard2.1"
+    $modAssetsDir = Join-Path $RepoDir "backup\COTL_MP_Steam_orig\Assets"
+    if (-not (Test-Path $modAssetsDir)) {
+        $modAssetsDir = Join-Path $RepoDir "COTL_MP_Steam\Assets"
+    }
+
+    Write-Output "[sandbox] Preparing isolated host and guest sandboxes under $SandboxRoot ..."
+    $hostDir = Prepare-SandboxInstance -Role "host" -ModOutDir $modOutDir -ModAssetsDir $modAssetsDir
+    $guestDir = Prepare-SandboxInstance -Role "guest" -ModOutDir $modOutDir -ModAssetsDir $modAssetsDir
+
+    Write-Output "[sandbox] Verified host=$hostDir guest=$guestDir (single-instance stripped, saves isolated, Steam install untouched)"
+
+    if ($PrepareOnly) {
+        Write-Output "RESULT: PASS (SANDBOX READY - PrepareOnly)"
+        exit 0
+    }
+
+    # Optional Layer 2 UDP chaos proxy
+    $hostTargetPort = $GuestPort
+    $guestTargetPort = $HostPort
+    if ($Chaos) {
+        $hostTargetPort = $ProxyHostPort
+        $guestTargetPort = $ProxyGuestPort
+        $proxyScript = Join-Path $RepoDir "tools\udp_chaos_proxy.py"
+        $proxyStats = Join-Path $hostDir "logs\chaos_stats.json"
+        $proxyStop = Join-Path $hostDir "logs\chaos.stop"
+        $proxyArgs = @(
+            "-I", "`"$proxyScript`"",
+            "--host-port", $HostPort,
+            "--guest-port", $GuestPort,
+            "--proxy-host-port", $ProxyHostPort,
+            "--proxy-guest-port", $ProxyGuestPort,
+            "--rtt-ms", $RttMs,
+            "--jitter-ms", $JitterMs,
+            "--loss-pct", $LossPct,
+            "--reorder-pct", $ReorderPct,
+            "--dup-pct", $DupPct,
+            "--seed", $Seed,
+            "--stop-file", "`"$proxyStop`"",
+            "--stats-file", "`"$proxyStats`""
+        ) -join " "
+        $proxyProc = Start-Process -FilePath "python" -ArgumentList $proxyArgs -PassThru -WindowStyle Hidden
+        $spawnedPids.Add($proxyProc.Id)
+        Write-Output "[sandbox] Started udp_chaos_proxy.py (PID $($proxyProc.Id), RTT=${RttMs}ms, loss=${LossPct}%)"
+        Start-Sleep -Milliseconds 300
+        if ($proxyProc.HasExited) { throw "UDP proxy failed to start" }
+    }
+
+    $hostArgs = @(
+        "-silent-crashes",
+        "-noaudio",
+        "-screen-fullscreen", "0",
+        "-screen-width", "960",
+        "-screen-height", "540",
+        "-popupwindow",
+        "-logFile", "`"$(Join-Path $hostDir 'logs\Player.log')`"",
+        "--mp-transport=local",
+        "--mp-role=host",
+        "--mp-bind=127.0.0.1:$HostPort",
+        "--mp-peer=127.0.0.1:$hostTargetPort",
+        "--mp-save-dir=`"$(Join-Path $hostDir 'saves_root')`"",
+        "--mp-skip-intro",
+        "--mp-flight-recorder=`"$(Join-Path $hostDir 'logs')`"",
+        "--mp-bridge-port=$HostBridgePort"
+    ) -join " "
+
+    $guestArgs = @(
+        "-silent-crashes",
+        "-noaudio",
+        "-screen-fullscreen", "0",
+        "-screen-width", "960",
+        "-screen-height", "540",
+        "-popupwindow",
+        "-logFile", "`"$(Join-Path $guestDir 'logs\Player.log')`"",
+        "--mp-transport=local",
+        "--mp-role=guest",
+        "--mp-bind=127.0.0.1:$GuestPort",
+        "--mp-peer=127.0.0.1:$guestTargetPort",
+        "--mp-save-dir=`"$(Join-Path $guestDir 'saves_root')`"",
+        "--mp-skip-intro",
+        "--mp-flight-recorder=`"$(Join-Path $guestDir 'logs')`"",
+        "--mp-bridge-port=$GuestBridgePort"
+    ) -join " "
+
+    $hostProc = Start-Process -FilePath (Join-Path $hostDir "Cult Of The Lamb.exe") -WorkingDirectory $hostDir -ArgumentList $hostArgs -PassThru -WindowStyle Hidden
+    $spawnedPids.Add($hostProc.Id)
+    Write-Output "[sandbox] Launched Host PID=$($hostProc.Id)"
+
+    Start-Sleep -Seconds 2
+
+    $guestProc = Start-Process -FilePath (Join-Path $guestDir "Cult Of The Lamb.exe") -WorkingDirectory $guestDir -ArgumentList $guestArgs -PassThru -WindowStyle Hidden
+    $spawnedPids.Add($guestProc.Id)
+    Write-Output "[sandbox] Launched Guest PID=$($guestProc.Id)"
+
+    # Poll DevBridge readiness & crash detection until timeout
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $stage = "menus"
+    $stableSince = $null
+    $lastStatus = ""
+    $destination = "Base"
+    $crusade = $Scenario -in "S03_DungeonEntry","S04_Revive","S05_CultReturn","S07_EnemyVisibility"
+    $expectedEpoch = 1
+    $faults = @('HIDE_GUEST_BODY','RECYCLE_GUEST_ENEMY')
+    $faultIndex = 0
+    $failedReason = ""
+
+    while ((Get-Date) -lt $deadline) {
+        if ($hostProc.HasExited) {
+            $failedReason = "Host process exited early with code $($hostProc.ExitCode)"
+            break
+        }
+        if ($guestProc.HasExited) {
+            $failedReason = "Guest process exited early with code $($guestProc.ExitCode)"
+            break
+        }
+
+        $h = Invoke-BridgeCommand $HostBridgePort "GET_STATE" 1000
+        $g = Invoke-BridgeCommand $GuestBridgePort "GET_STATE" 1000
+        if (!$h -or !$g) { $stableSince = $null; Start-Sleep -Milliseconds 500; continue }
+        if (!$h.isolated -or !$g.isolated) { throw "Sandbox save isolation failed" }
+        $status = "$stage host=$($h.scene)/$($h.loc)/$($h.role)/$($h.players)/$($h.epoch) guest=$($g.scene)/$($g.loc)/$($g.role)/$($g.players)/$($g.epoch)"
+        if ($status -ne $lastStatus) { Write-Output "[sandbox] $status"; $lastStatus = $status }
+        if ($stage -eq "menus" -and $h.scene -eq "Main Menu" -and $g.scene -eq "Main Menu" -and
+            $h.trans -eq "idle" -and $g.trans -eq "idle") {
+            if ($Scenario -eq "S00_MainMenu") { $stage = "passed" }
+            else {
+                $command = if ($SaveFixtureDir) { "LOAD_SAVE $SaveSlot" } else { "NEW_BASE $SaveSlot" }
+                if (!$SaveFixtureDir -and $crusade) { $command += " Dungeon1" }
+                if (!(Invoke-BridgeCommand $HostBridgePort $command 8000)) { throw "No response to $command" }
+                $stage = "loading"
+            }
+        }
+        elseif ($stage -eq "loading" -and $h.playable -and $h.scene -eq "Base Biome 1" -and $h.trans -eq "idle" -and
+            $h.loc -eq 'Base' -and $h.lstate -eq 'Idle') {
+            if (!(Invoke-BridgeCommand $HostBridgePort "HOST_LOCAL")) { throw "Local hosting failed" }
+            if (!(Invoke-BridgeCommand $GuestBridgePort "JOIN_LOCAL")) { throw "Local join failed" }
+            $stage = "sync"
+        }
+        elseif ($stage -eq 'balance' -and $g.points -eq 2 -and $g.stones -eq 1 -and $g.pieces -eq 2) {
+            $probe = Invoke-BridgeCommand $GuestBridgePort 'CULT_PROBE'
+            if (!$probe) { throw "Cult purchase probe failed" }
+            Write-Output "[sandbox] Guest requested $($probe.upgrade) twice"
+            $stage = 'purchase'
+        }
+        elseif ($stage -eq 'purchase' -and $h.points -eq 1 -and $g.points -eq 1 -and
+            $g.last_upgrade -eq $probe.upgrade -and $h.last_upgrade -eq $probe.upgrade -and $h.last_unlocked -and $g.last_unlocked) {
+            if (!(Invoke-BridgeCommand $HostBridgePort 'USE_DOOR DoorRoom')) { throw "Host door failed" }
+            $destination = "DoorRoom"
+            $expectedEpoch++
+            $stage = 'enter'
+        }
+        elseif ($stage -in "sync","walk","enter","exit","returned") {
+            if ($h.connected -and $g.connected -and $h.role -eq "host" -and $g.role -eq "guest" -and
+                $h.scene -eq "Base Biome 1" -and $g.scene -eq $h.scene -and $h.loc -eq $destination -and $g.loc -eq $h.loc -and
+                $h.epoch -eq $expectedEpoch -and $h.epoch -eq $g.epoch -and $h.trans -eq "idle" -and $g.trans -eq "idle" -and
+                $h.coop -and $g.coop -and $h.players -eq 2 -and $g.players -eq 2 -and
+                $h.main_local -and $g.main_local -and $h.in_bounds -and $g.in_bounds -and
+                $h.lstate -eq 'Idle' -and $g.lstate -eq 'Idle' -and
+                (Get-PlanarDistance $h.lpos $g.rpos) -lt 0.25 -and (Get-PlanarDistance $g.lpos $h.rpos) -lt 0.25 -and
+                $h.local_lamb -eq $true -and $g.local_lamb -eq $false -and
+                $h.remote_lamb -eq $false -and $g.remote_lamb -eq $true) {
+                if (!$stableSince) { $stableSince = Get-Date }
+                if (((Get-Date) - $stableSince).TotalSeconds -ge 3) {
+                    $stableSince = $null
+                    if ($stage -eq "sync") {
+                        $origin = $g.lpos
+                        $move = [string]::Format([cultureinfo]::InvariantCulture, 'MOVE_TO {0} {1}', ($origin[0] + 1.5), $origin[1])
+                        if (!(Invoke-BridgeCommand $GuestBridgePort $move)) { throw "Guest move failed" }
+                        $stage = "walk"
+                    } elseif ($stage -eq "walk") {
+                        $distance = Get-PlanarDistance $g.lpos $origin
+                        if ($distance -lt 0.75) { throw "Guest did not move ($distance)" }
+                        Write-Output "[sandbox] Guest walked $distance units, both peers agree on both positions within 0.25 units"
+                        if ($Scenario -eq 'S06_BaseResources') {
+                            $fixture = Invoke-BridgeCommand $HostBridgePort 'BASE_FIXTURE' 8000
+                            $ids = "$($fixture.id) $($fixture.follower)"
+                            $stage = 'station'
+                        } elseif ($Scenario -eq 'S05_CultReturn') {
+                            if (!(Invoke-BridgeCommand $HostBridgePort 'CULT_PROBE')) { throw "Cult fixture failed" }
+                            $stage = 'balance'
+                        } elseif ($Scenario -eq "S02_BaseDoors" -or $crusade) {
+                            if (!(Invoke-BridgeCommand $HostBridgePort 'USE_DOOR DoorRoom')) { throw "Host door failed" }
+                            $destination = "DoorRoom"
+                            $expectedEpoch++
+                            $stage = "enter"
+                        } else { $stage = "passed" }
+                    } elseif ($stage -eq "enter" -and $crusade) {
+                        if (!(Invoke-BridgeCommand $HostBridgePort 'USE_DOOR Dungeon1')) { throw "Dungeon entry failed" }
+                        $expectedEpoch++
+                        $stage = "dungeon"
+                    } elseif ($stage -eq "enter") {
+                        if (!(Invoke-BridgeCommand $GuestBridgePort 'USE_DOOR Base')) { throw "Guest door failed" }
+                        $destination = "Base"
+                        $expectedEpoch++
+                        $stage = "exit"
+                    } elseif ($stage -eq 'returned') {
+                        foreach ($peer in $h,$g) {
+                            if ($peer.points -ne 1 -or $peer.stones -ne 1 -or $peer.pieces -ne 2 -or
+                                !$peer.last_unlocked -or $peer.last_upgrade -ne $probe.upgrade) { throw 'Cult progress diverged after return' }
+                        }
+                        Write-Output "[sandbox] Shared progress intact on return, one purchase charged"
+                        $stage = 'passed'
+                    } else { $stage = "passed" }
+                }
+            } else { $stableSince = $null }
+        }
+        elseif ($stage -in 'station','collect','bless','romance') {
+            $hs = Invoke-BridgeCommand $HostBridgePort "BASE_STATUS $ids"
+            $gs = Invoke-BridgeCommand $GuestBridgePort "BASE_STATUS $ids"
+            if (!$hs -or !$gs) { continue }
+            if ($stage -eq 'station' -and $gs.stacks -eq 7 -and $gs.npc -and $hs.weeds -gt 0 -and $gs.weeds -eq $hs.weeds) {
+                Write-Output "[sandbox] Matched station and follower IDs, $($gs.weeds) weeds on each peer"
+                $null = Invoke-BridgeCommand $GuestBridgePort "BASE_TAKE $ids"
+                $stage = 'collect'
+            } elseif ($stage -eq 'collect' -and $hs.stacks -gt 0 -and $gs.stacks -eq $hs.stacks -and $hs.logs -eq $gs.logs) {
+                if ($hs.logs + $hs.stacks -ne $fixture.logs + 7) { throw 'Chest stock and payout diverged' }
+                $null = Invoke-BridgeCommand $GuestBridgePort "BASE_TAKE $ids"
+            } elseif ($stage -eq 'collect' -and $hs.stacks -eq 0 -and $gs.stacks -eq 0 -and $hs.logs -eq ($fixture.logs + 7) -and $gs.logs -eq $hs.logs) {
+                Write-Output "[sandbox] Repeated guest interactions paid exactly seven logs. Retrying empty chest."
+                $null = Invoke-BridgeCommand $GuestBridgePort "BASE_TAKE $ids"
+                $null = Invoke-BridgeCommand $GuestBridgePort "BASE_BLESS $ids"
+                $stage = 'bless'
+                $sinceBless = Get-Date
+            } elseif ($stage -in 'bless','romance') {
+                if ($hs.wheel -or $gs.wheel -or $h.lstate -eq 'InActive' -or $g.lstate -eq 'InActive') { throw 'Unexpected follower interaction' }
+                if ($hs.logs -ne ($fixture.logs + 7) -or $gs.logs -ne $hs.logs) { throw 'Chest payout changed' }
+                if ($stage -eq 'bless' -and $hs.blessed -and $gs.blessed -and ((Get-Date) - $sinceBless).TotalSeconds -gt 9 -and (Get-PlanarDistance $hs.pos $gs.pos) -lt 0.75) {
+                    Write-Output "[sandbox] Bless confirmed, follower positions agree, no wheel or duplicate payout"
+                    $null = Invoke-BridgeCommand $GuestBridgePort "BASE_ROMANCE $ids"
+                    $stage = 'romance'
+                    $sinceRomance = Get-Date
+                } elseif ($stage -eq 'romance' -and $hs.kisses -eq 1 -and $gs.kisses -eq 1 -and
+                    ((Get-Date) - $sinceRomance).TotalSeconds -gt 10 -and (Get-PlanarDistance $hs.pos $gs.pos) -lt 0.75) {
+                    Write-Output "[sandbox] One completed Romance on both peers, no wheel or duplicate payout"
+                    $stage = 'passed'
+                }
+            }
+        }
+        elseif ($stage -eq 'visibility') {
+            if ($h.enemies -gt 0 -and $h.enemies -eq $g.enemies -and $h.visible_enemies -gt 0 -and $g.visible_enemies -eq $h.visible_enemies) {
+                if (!$stableSince) { $stableSince = Get-Date }
+                if ($faultIndex -lt $faults.Count -and ((Get-Date) - $stableSince).TotalSeconds -ge 1) {
+                    $fault = Invoke-BridgeCommand $GuestBridgePort $faults[$faultIndex]
+                    if (!$fault -or !$fault.ok) { throw "No visible regular enemy to test" }
+                    Write-Output "[sandbox] $($faults[$faultIndex]) id=$($fault.id), remaining bodies=$($fault.visible)"
+                    $faultIndex++
+                    $stableSince = $null
+                } elseif (((Get-Date) - $stableSince).TotalSeconds -ge 8) {
+                    Write-Output "[sandbox] Enemy counts and rendered bodies match for 8 seconds ($($g.visible_enemies) visible)"
+                    $stage = 'passed'
+                }
+            } else { $stableSince = $null }
+        }
+        elseif ($stage -in 'dungeon','room') {
+            if ($h.connected -and $g.connected -and $h.coop -and $g.coop -and $h.players -eq 2 -and $g.players -eq 2 -and
+                $h.scene -eq 'Dungeon1' -and $g.scene -eq $h.scene -and $h.loc -eq $g.loc -and
+                $h.main_local -and $g.main_local -and $h.in_bounds -and $g.in_bounds -and
+                $h.trans -eq 'idle' -and $g.trans -eq 'idle' -and $h.epoch -ge $expectedEpoch -and
+                $h.epoch -eq $g.epoch -and $h.rx -eq $g.rx -and $h.ry -eq $g.ry -and
+                $h.lstate -eq 'Idle' -and $g.lstate -eq 'Idle' -and
+                (Get-PlanarDistance $h.lpos $g.rpos) -lt 0.25 -and (Get-PlanarDistance $g.lpos $h.rpos) -lt 0.25) {
+                if (!$stableSince) { $stableSince = Get-Date }
+                if (((Get-Date) - $stableSince).TotalSeconds -ge 2) {
+                    $stableSince = $null
+                    Write-Output "[sandbox] Both players in room $($h.rx),$($h.ry) epoch $($h.epoch)"
+                    if ($stage -eq 'dungeon' -and $Scenario -eq 'S04_Revive') {
+                        # Let both room-entry wake routines finish before testing a manual revive.
+                        $stage = "waitForKnockout"
+                        $stableSince = Get-Date
+                    } elseif ($stage -eq 'dungeon' -and $Scenario -eq 'S05_CultReturn') {
+                        if (!(Invoke-BridgeCommand $HostBridgePort 'RETURN_BASE')) { throw "Return failed" }
+                        $expectedEpoch = $h.epoch + 1
+                        $destination = 'Base'
+                        $stage = 'returned'
+                    } elseif ($stage -eq 'dungeon') {
+                        if ($Scenario -eq 'S07_EnemyVisibility') {
+                            $null = Invoke-BridgeCommand $HostBridgePort 'DUNGEON_PROBE'
+                            $null = Invoke-BridgeCommand $GuestBridgePort 'DUNGEON_PROBE'
+                        }
+                        $previousRoom = "$($h.rx),$($h.ry)"
+                        $next = Invoke-BridgeCommand $HostBridgePort 'USE_DOOR NextRoom'
+                        if (!$next) { throw "Room transition failed" }
+                        $expectedEpoch = $h.epoch + 1
+                        $stage = "room"
+                    } else {
+                        if ("$($h.rx),$($h.ry)" -eq $previousRoom) { throw "Room coordinates did not change" }
+                        $stage = if ($Scenario -eq 'S07_EnemyVisibility') { 'visibility' } else { 'passed' }
+                        if ($stage -eq 'visibility') {
+                            (Invoke-BridgeCommand $HostBridgePort 'DUNGEON_PROBE').models | Format-Table
+                            (Invoke-BridgeCommand $GuestBridgePort 'DUNGEON_PROBE').models | Format-Table
+                        }
+                        $stableSince = $null
+                    }
+                }
+            } else { $stableSince = $null }
+        }
+        elseif ($stage -eq 'waitForKnockout' -and ((Get-Date) - $stableSince).TotalSeconds -ge 6) {
+            $knockout = Invoke-BridgeCommand $HostBridgePort 'KNOCKOUT_GUEST'
+            if (!$knockout) { throw "Knockout failed" }
+            if ($knockout.knockedOut) {
+                $hostHealth = $h.lhp
+                $stableSince = $null
+                $stage = "knockout"
+            }
+        }
+        elseif ($stage -eq 'knockout') {
+            if ($h.rev_gen[1] -or $g.rev_gen[1]) { throw "Unexpected auto-revive before interaction" }
+            if (!$h.ko[1] -or !$g.ko[1] -or $h.rhp -ne 0 -or $g.lhp -ne 0) {
+                $stableSince = $null
+            }
+            elseif (!$stableSince) {
+                $stableSince = Get-Date
+            } elseif (((Get-Date) - $stableSince).TotalSeconds -ge 1.5) {
+                $revive = Invoke-BridgeCommand $HostBridgePort 'REVIVE_GUEST'
+                if (!$revive -or $revive.cost -le 0) { throw "Revive failed" }
+                $stableSince = $null
+                $stage = 'revive'
+            }
+        }
+        elseif ($stage -eq 'revive') {
+            if ($h.rev_gen[1] -gt 1 -or $g.rev_gen[1] -gt 1) { throw "Duplicate revive" }
+            if (!$h.ko[1] -and !$g.ko[1] -and $h.rev_gen[1] -eq 1 -and $g.rev_gen[1] -eq 1 -and
+                $g.lhp -eq $revive.cost -and $g.lhp -eq $h.rhp -and $h.lhp -eq ($hostHealth - $revive.cost) -and $h.lhp -eq $g.rhp -and
+                $h.lstate -eq 'Idle' -and $g.lstate -eq 'Idle' -and $h.connected -and $g.connected) {
+                if (!$stableSince) { $stableSince = Get-Date }
+                if (((Get-Date) - $stableSince).TotalSeconds -ge 4) {
+                    Write-Output "[sandbox] Guest revived once. Host HP=$($h.lhp), guest HP=$($g.lhp)"
+                    $stage = 'passed'
+                }
+            } else { $stableSince = $null }
+        }
+        if ($stage -eq "passed" -and !$KeepRunning) { break }
+        Start-Sleep -Milliseconds 500
+    }
+
+    if (-not $failedReason -and $stage -ne "passed") {
+        $failedReason = "Timed out after ${TimeoutSeconds}s in $stage ($lastStatus)"
+    }
+
+    if ($Chaos) {
+        # Stop-Process cannot deliver SIGTERM to Python on Windows. Give it time to save counters.
+        New-Item -ItemType File -Path $proxyStop | Out-Null
+        if (!$proxyProc.WaitForExit(4000) -or $proxyProc.ExitCode -ne 0) { throw "UDP proxy failed to finish" }
+        [void]$spawnedPids.Remove($proxyProc.Id)
+        $stats = Get-Content -LiteralPath $proxyStats -Raw | ConvertFrom-Json
+        Write-Output "[sandbox] UDP host->guest=$($stats.host_to_guest_rx) guest->host=$($stats.guest_to_host_rx) dropped=$($stats.dropped) reordered=$($stats.reordered) duplicated=$($stats.duplicated)"
+        if (!$failedReason -and $Scenario -ne "S00_MainMenu" -and (!$stats.host_to_guest_tx -or !$stats.guest_to_host_tx)) {
+            throw "Missing bidirectional proxy traffic"
+        }
+    }
+    # Cleanly terminate ONLY our spawned PIDs before log/trace inspection
+    foreach ($pidToStop in $spawnedPids) {
+        $proc = Get-Process -Id $pidToStop -ErrorAction SilentlyContinue
+        if ($proc -and -not $proc.HasExited) {
+            Stop-Process -Id $pidToStop -Force -ErrorAction SilentlyContinue
+        }
+    }
+    $spawnedPids.Clear()
+    Start-Sleep -Milliseconds 500
+
+    # Audit logs for exceptions / broken patches
+    $logIssues = @(Audit-InstanceLogs -Role "host" -InstDir $hostDir)
+    $logIssues += @(Audit-InstanceLogs -Role "guest" -InstDir $guestDir)
+
+    # Run flight_diff.py if both traces were produced
+    $hostTrace = Get-ChildItem -LiteralPath (Join-Path $hostDir "logs") -Filter "flight_*.jsonl" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $guestTrace = Get-ChildItem -LiteralPath (Join-Path $guestDir "logs") -Filter "flight_*.jsonl" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $flightRc = 0
+    if (!$failedReason -and $Scenario -ne "S00_MainMenu") {
+        if (!$hostTrace -or !$guestTrace) { throw "Missing flight traces for $Scenario" }
+        if ($Scenario -eq "S04_Revive") {
+            $sent = @(Select-String -LiteralPath $hostTrace.FullName -Pattern '"ev"\s*:\s*"revive_sent"')
+            $received = @(Select-String -LiteralPath $guestTrace.FullName -Pattern '"ev"\s*:\s*"revive_recv"')
+            if ($sent.Count -ne 1 -or $received.Count -ne 1) { throw "Expected exactly one revive on each peer" }
+        }
+        $flightScript = Join-Path $RepoDir "tools\flight_diff.py"
+        $fixtureOut = Join-Path $SandboxRoot "last_divergence_fixture.json"
+        & python -I $flightScript $hostTrace.FullName $guestTrace.FullName --out-fixture $fixtureOut
+        $flightRc = $LASTEXITCODE
+    }
+
+    if (-not [string]::IsNullOrEmpty($failedReason)) {
+        Write-Output "RESULT: FAIL ($failedReason)"
+        exit 1
+    }
+    if ($logIssues.Count -gt 0) {
+        Write-Output "[sandbox] Log issues detected:"
+        $logIssues | Select-Object -First 20 | ForEach-Object { Write-Output "  $_" }
+        Write-Output "RESULT: FAIL ($($logIssues.Count) log errors/exceptions)"
+        exit 1
+    }
+    if ($flightRc -ne 0) {
+        Write-Output "RESULT: FAIL (flight_diff reported sync divergence)"
+        exit 1
+    }
+
+    Write-Output "RESULT: PASS ($Scenario)"
+    exit 0
+}
+finally {
+    foreach ($pidToStop in $spawnedPids) {
+        $proc = Get-Process -Id $pidToStop -ErrorAction SilentlyContinue
+        if ($proc -and -not $proc.HasExited) {
+            Stop-Process -Id $pidToStop -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Release-SlotLock
+}

@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/COTL_MP_Steam.Core/COTL_MP_Steam.Core.csproj" />
+    <Project Path="src/COTL_MP_Steam/COTL_MP_Steam.csproj" />
+  </Folder>
+  <Folder Name="/src/COTL_MP_Steam/" />
+  <Folder Name="/src/COTL_MP_Steam/Refs/" />
+  <Folder Name="/src/COTL_MP_Steam/Refs/CultTweakerStub/">
+    <Project Path="src/COTL_MP_Steam/Refs/CultTweakerStub/CultTweaker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/COTL_MP_Steam.Tests/COTL_MP_Steam.Tests.csproj" />
+  </Folder>
+</Solution>
