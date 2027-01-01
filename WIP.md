@@ -13,6 +13,7 @@
 
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
+| `fix/explosion-pool-sync` | Codex (funma) | `C-P0-03` | EffectSync.cs, новый компонент очистки взрывов, отдельный тест | 2027-01-02 | Сброс метки взрывов в пуле |
 | `fix/scene-room-sync` | Codex | `M-P0-01`…`05`, `M-P1-02`…`05`, `S-P0-01`, `S-P2-04` | SceneSync, SaveHandoff, DungeonSync, BaseRoomSync, PlayerSync, PlayerPuppet, Slots, FlightRecorder, MpSession, Core, патчи и тесты | 2027-01-02 | Переходы и завершение сессии |
 | `feat/online-4-players` | Claude (LegendaryGnom) | `P-P0-01`…`03`, `P-P1-01`…`02` | SteamLobby, MpSession, Slots, PlayerSync, PlayerPuppet, CoopPatches, InteractSync, FishingCatchSync, Patches | 2027-01-02 | Онлайн 3–4 игрока: лобби на 4, слоты 1..3, лимиты транспорта/лобби, регистрация пиров |
 
@@ -81,7 +82,7 @@
 
 - [ ] `C-P0-01` [P0] Глобальное 0.5s окно `VisualSync._mirroringUntil` отравляет реальные снаряды, заклинания и пул Хоста
 - [ ] `C-P0-02` [P0] Зеркальные проклятия (`Spell_Teleport`, `BarrierAbility`, `BlastPush`, `Vortex`, `Fireball`/`Tentacle`/`ProjectileAOE`) пробивают изоляцию
-- [ ] `C-P0-03` [P0] Пулы `Explosion` / `LightningRingExplosion` навсегда отравлены в `VisualSync.Mirrored` на Госте
+- [~] `C-P0-03` [P0] Пулы `Explosion` / `LightningRingExplosion` навсегда отравлены в `VisualSync.Mirrored` на Госте
 - [ ] `C-P0-04` [P0] Бесконечный loop спавна и загрязнение `Health.team2` в `AllySync.OnSpawn`
 - [ ] `C-P0-05` [P0] `EnemyPuppetPatches` пропускает `Awake`/`OnEnable` pre-base, `OnHit`/`OnDie`, `damageColliderEvents` и `Spine.Event`
 - [ ] `C-P0-06` [P0] Рассинхрон `ReviveStateMachine`: тихий KO Хоста, потеря реальных KO и снос i-frames в `WakeFully`
