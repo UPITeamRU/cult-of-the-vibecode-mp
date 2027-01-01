@@ -13,7 +13,7 @@
 
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
-| `fix/scene-room-sync` | Codex | `M-P0-01`…`05`, `M-P1-03`…`05`, `S-P0-01`, `S-P2-04` | SceneSync, SaveHandoff, DungeonSync, BaseRoomSync, Slots, FlightRecorder, MpSession, Core, патчи и тесты | 2027-01-02 | Переходы и завершение сессии |
+| `fix/scene-room-sync` | Codex | `M-P0-01`…`05`, `M-P1-02`…`05`, `S-P0-01`, `S-P2-04` | SceneSync, SaveHandoff, DungeonSync, BaseRoomSync, PlayerSync, PlayerPuppet, Slots, FlightRecorder, MpSession, Core, патчи и тесты | 2027-01-02 | Переходы и завершение сессии |
 
 ## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
 
@@ -25,7 +25,7 @@
 - [~] `M-P0-04` [P0] `BaseRoomSync.OnBaseRoom` поднимает `MpSession.RoomEpoch` до буферизации и оставляет Гостя на чужой эпохе
 - [~] `M-P0-05` [P0] Ошибочные AABB-границы комнат и origin-raycast `PointWithinIsland`
 - [ ] `M-P1-01` [P1] Перегенерация этажа (`BiomeGenerator.Regenerate` / `SetRoom`) не повышает `RoomEpoch`
-- [ ] `M-P1-02` [P1] Тряска физики/скорости/анимаций `PlayerPuppet` и выбросы `SnapshotSmoother`
+- [~] `M-P1-02` [P1] Тряска физики/скорости/анимаций `PlayerPuppet` и выбросы `SnapshotSmoother`
 - [~] `M-P1-03` [P1] `InferEntryDirection` и игнорируемый `HostSpawn` ломают телепорт-спавны (Boss/Respawn/BaseDoor)
 - [~] `M-P1-04` [P1] `FirstEntryWalk` досрочно запускает `GoToCallback` Ламба на Госте
 - [~] `M-P1-05` [P1] `SceneSync.OnSceneRequest` игнорирует `clientEpoch`; `BaseRoomSync.OnBaseRoomRequest` срывает диалоги/переноску тел
