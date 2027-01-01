@@ -9,7 +9,7 @@ namespace COTL_MP_Steam.Session;
 
 internal static class RichPresence
 {
-	private const int PartyMax = 2;
+	private const int PartyMax = 4;
 
 	private const float RefreshSeconds = 5f;
 
@@ -119,7 +119,7 @@ internal static class RichPresence
 			jObject["party"] = new JObject
 			{
 				["id"] = text,
-				["size"] = new JArray(lobby.MemberCount, 2)
+				["size"] = new JArray(lobby.MemberCount, PartyMax)
 			};
 			JObject jObject2 = jObject;
 			if (CanInvite(lobby))

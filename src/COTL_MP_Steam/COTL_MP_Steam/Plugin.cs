@@ -5,6 +5,7 @@ using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
+using COTL_MP_Steam.Core.Sync;
 using COTL_MP_Steam.Patches;
 using COTL_MP_Steam.Session;
 using COTL_MP_Steam.UI;
@@ -68,6 +69,10 @@ public class Plugin : BaseUnityPlugin
 
 	internal static ConfigEntry<bool> GuestCanUseBaseMenus;
 
+	internal static ConfigEntry<int> MaxPartySize;
+
+	internal static int PartySize => PartySlots.ClampPartySize(MaxPartySize != null ? MaxPartySize.Value : 4);
+
 	internal static bool Disabled { get; private set; }
 
 	internal static string GameLibsVersion => typeof(Plugin).Assembly.GetCustomAttributes(typeof(AssemblyMetadataAttribute), inherit: false).OfType<AssemblyMetadataAttribute>().FirstOrDefault((AssemblyMetadataAttribute a) => a.Key == "GameLibsVersion")?.Value ?? "";
@@ -113,6 +118,7 @@ public class Plugin : BaseUnityPlugin
 		FlightRecorderEnabled = Config.Bind("Diagnostics", "FlightRecorder", defaultValue: false, "Record 10 Hz + event JSONL flight traces for host-vs-guest desync analysis. Off by default.");
 		GuestCanTriggerDoors = Config.Bind("Gameplay", "GuestCanTriggerDoors", defaultValue: true, "Allow the guest to trigger cleared dungeon doors and base/Church transitions by requesting them from the host.");
 		GuestCanUseBaseMenus = Config.Bind("Gameplay", "GuestCanUseBaseMenus", defaultValue: true, "Allow the guest to use supported base building menus, farming plots, and shops with host reconciliation.");
+		MaxPartySize = Config.Bind("Multiplayer", "MaxPlayers", defaultValue: 4, "How many players may be in one session, host included: 2 (classic), 3 or 4. The host's value applies to the session; guests need the same protocol build.");
 		Features.Bind(Config);
 		try
 		{

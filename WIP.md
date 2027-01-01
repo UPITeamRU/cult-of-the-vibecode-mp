@@ -14,6 +14,7 @@
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
 | `fix/scene-room-sync` | Codex | `M-P0-01`…`05`, `M-P1-03`…`05`, `S-P0-01`, `S-P2-04` | SceneSync, SaveHandoff, DungeonSync, BaseRoomSync, Slots, FlightRecorder, MpSession, Core, патчи и тесты | 2027-01-02 | Переходы и завершение сессии |
+| `feat/online-4-players` | Claude (LegendaryGnom) | `P-P0-01`…`03`, `P-P1-01`…`02` | SteamLobby, MpSession, Slots, PlayerSync, VisualSync, CoopPatches, PuppetPatches, FishingCatchSync, PartySync, Core | 2027-01-02 | Онлайн 3–4 игрока (протокол 50) |
 
 ## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
 
@@ -138,6 +139,20 @@
 > - **Изменения протокола:** нет / повышен `Protocol.Version` до N (что поменялось в wire).
 > - **Проверка:** какие команды/тесты/сценарии прогнаны и их результат.
 > ```
+
+### 2027-01-02 — `feat/online-4-players` — Claude (LegendaryGnom)
+- **Закрытые ID:** `P-P0-01`, `P-P0-02`, `P-P0-03`, `P-P1-01`, `P-P1-02` (новая задача пользователя: онлайн 3–4 игрока; ID добавлены в `coordination/wip`)
+- **Что изменено:**
+  - ядро: `PartySlots` (таблица слотов хост 0 / гости 1..3), `PartyLayout` (сетевой слот → локальный индекс персонажа на хосте и госте) + юнит-тесты `PartySlotsTests`, `PartyLayoutTests`;
+  - `Plugin.MaxPartySize` (`Multiplayer/MaxPlayers`, 2..4, по умолчанию 4), `SteamLobby.Create` создаёт лобби на N игроков, `MpSession.MaxGuests`/`MaxLinks`/`FreeSlot` расширены на 3 гостей, `RichPresence` party size;
+  - `PartySync`: рассылка состава группы (`MsgId.PartyRoster`), назначение слота при `OnHello`, освобождение при выходе;
+  - `Slots`: `RemotePlayers()`, `ForSlot()`, `SlotOf()`, `IsRemote` обобщён на любого удалённого игрока, `EnsureRemoteSlot` спавнит куклу на каждого гостя (хост) и лишних кукол гостям (клиент), `LocalIndex` учитывает выданный слот;
+  - `PlayerSync`: слот отправителя в `PlayerSnapshot`/`PlayerAnimation`, хост ретранслирует снапшоты/анимации другим гостям (`PlayerSnapshotRelayed`, `PlayerAnimationRelayed`), применение к нужной кукле по слоту, отслеживание нескольких кукол;
+  - `VisualSync`: слот в `PlayerTrack`, ретрансляция `PlayerTrackRelayed`, резолв куклы по слоту;
+  - `FishingCatchSync`: приём улова от любого гостя (слот отправителя, отдельная `RoomActionSequence` на слот);
+  - `CoopPatches`: пул кукол `CoopManager.AllPlayerGameObjects` расширен до 4, раздача ввода обобщена (свой персонаж всегда `ReInput.players.GetPlayer(0)`), `PuppetPatches.IsPuppetPart` обобщён.
+- **Изменения протокола:** повышен `Protocol.Version` до 50; новые `MsgId`: `PartyRoster = 170`, `PlayerSnapshotRelayed = 171`, `PlayerTrackRelayed = 172`, `PlayerAnimationRelayed = 173`; в `PlayerSnapshot`, `PlayerAnimation`, `PlayerTrack`, `FishingCatch` добавлен байт слота отправителя.
+- **Проверка:** `dotnet build COTL-COOP.slnx -c Release -p:GameDir=...` — 0 ошибок; `dotnet test` — 81/81; `tools/verify_patches.ps1` — 412 патчей, 0 проблем. В игре не проверялось (нужны 3–4 клиента Steam).
 
 ### 2027-01-02 — `main` (`6531478`) — Инициализация WIP и аудита
 - **Закрытые ID:** —

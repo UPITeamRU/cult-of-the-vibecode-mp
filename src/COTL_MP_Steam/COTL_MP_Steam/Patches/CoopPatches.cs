@@ -1,8 +1,10 @@
 using System.Collections;
+using COTL_MP_Steam.Core.Sync;
 using COTL_MP_Steam.Session;
 using COTL_MP_Steam.Sync;
 using HarmonyLib;
 using Rewired;
+using UnityEngine;
 
 namespace COTL_MP_Steam.Patches;
 
@@ -37,6 +39,24 @@ internal static class CoopPatches
 		yield break;
 	}
 
+	// Vanilla sizes the puppet pool to two players; 3-4 player sessions need one slot per player.
+	[HarmonyPostfix]
+	[HarmonyPatch("Awake")]
+	private static void GrowPuppetPool()
+	{
+		int want = PartySlots.MaxSupportedPlayers;
+		if (CoopManager.AllPlayerGameObjects == null || CoopManager.AllPlayerGameObjects.Length >= want)
+		{
+			return;
+		}
+		GameObject[] grown = new GameObject[want];
+		for (int i = 0; i < CoopManager.AllPlayerGameObjects.Length; i++)
+		{
+			grown[i] = CoopManager.AllPlayerGameObjects[i];
+		}
+		CoopManager.AllPlayerGameObjects = grown;
+	}
+
 	[HarmonyPostfix]
 	[HarmonyPatch("RefreshCoopPlayerRewired")]
 	private static void GiveGuestTheirDevices()
@@ -45,18 +65,26 @@ internal static class CoopPatches
 		{
 			return;
 		}
-		PlayerFarming playerFarming = PlayerFarming.players[0];
-		PlayerFarming playerFarming2 = PlayerFarming.players[1];
-		if (MpSession.IsClient)
+		PlayerFarming local = Slots.Local;
+		for (int i = 0; i < PlayerFarming.playersCount; i++)
 		{
-			playerFarming2.rewiredPlayer = ReInput.players.GetPlayer(0);
-			playerFarming.rewiredPlayer = ReInput.players.GetPlayer(1);
-			playerFarming2.canUseKeyboard = playerFarming2.rewiredPlayer.controllers.hasKeyboard;
-			playerFarming.canUseKeyboard = false;
-		}
-		else if (MpSession.IsHost)
-		{
-			playerFarming2.canUseKeyboard = false;
+			PlayerFarming player = PlayerFarming.players[i];
+			if (player == null)
+			{
+				continue;
+			}
+			if (player == local)
+			{
+				// Every machine drives its own character with the first input device.
+				player.rewiredPlayer = ReInput.players.GetPlayer(0);
+				player.canUseKeyboard = true;
+			}
+			else
+			{
+				// Puppets of other machines never read input and never grab the keyboard.
+				player.rewiredPlayer = ReInput.players.GetPlayer(Mathf.Min(i, ReInput.players.playerCount - 1));
+				player.canUseKeyboard = false;
+			}
 		}
 		Slots.PruneRemoteCameraTargets();
 	}

@@ -17,7 +17,7 @@ internal static class MpSession
 {
 	public const string HostScene = "Base Biome 1";
 
-	public const int MaxGuests = 1;
+	public const int MaxGuests = COTL_MP_Steam.Core.Sync.PartySlots.MaxSupportedPlayers - 1;
 
 	private const float PingInterval = 2f;
 
@@ -359,6 +359,7 @@ internal static class MpSession
 		FarmSync.Register();
 		RelicLessonSync.Register();
 		FishingCatchSync.Register();
+		PartySync.Register();
 		FollowerSync.Register();
 		FollowerRosterSync.Register();
 		GuestMirror.Register();
@@ -463,7 +464,7 @@ internal static class MpSession
 			State = SessionState.Hosting;
 			RoomEpoch = 1u;
 			_inviteWhenReady = inviteWhenReady;
-			_transport.MaxLinks = 1;
+			_transport.MaxLinks = Math.Max(1, Math.Min(MaxGuests, Plugin.PartySize - 1));
 			_transport.Listen();
 			if (!IsLocalLoopback)
 			{
@@ -647,7 +648,8 @@ internal static class MpSession
 	private static byte FreeSlot()
 	{
 		byte slot;
-		for (slot = 1; slot <= 1; slot++)
+		int guests = Math.Max(1, Math.Min(MaxGuests, Plugin.PartySize - 1));
+		for (slot = 1; slot <= guests; slot++)
 		{
 			if (!PeerList.Exists((RemotePeer peer) => peer.Slot == slot))
 			{
@@ -757,10 +759,12 @@ internal static class MpSession
 			DlcParity.Write(w);
 			Features.Write(w);
 		}, reliable: true);
+		PartySync.HostRegister(peer, slot);
 		MpLog.Info($"{text3} joined as player slot {slot}");
 		DlcParity.LogSessionDlc(DlcParity.Owned());
 		peer.Joined = true;
 		BecomeConnected(peer);
+		PartySync.BroadcastRoster();
 		ApiParity.SendTable();
 		Slots.EnsureRemoteSlot();
 		ContentSync.HostSendManifest();
