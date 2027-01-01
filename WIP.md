@@ -80,7 +80,7 @@
 
 - [ ] `C-P0-01` [P0] Глобальное 0.5s окно `VisualSync._mirroringUntil` отравляет реальные снаряды, заклинания и пул Хоста
 - [ ] `C-P0-02` [P0] Зеркальные проклятия (`Spell_Teleport`, `BarrierAbility`, `BlastPush`, `Vortex`, `Fireball`/`Tentacle`/`ProjectileAOE`) пробивают изоляцию
-- [ ] `C-P0-03` [P0] Пулы `Explosion` / `LightningRingExplosion` навсегда отравлены в `VisualSync.Mirrored` на Госте
+- [x] `C-P0-03` [P0] (`fix/explosion-pool-sync`) Пулы `Explosion` / `LightningRingExplosion` навсегда отравлены в `VisualSync.Mirrored` на Госте
 - [ ] `C-P0-04` [P0] Бесконечный loop спавна и загрязнение `Health.team2` в `AllySync.OnSpawn`
 - [ ] `C-P0-05` [P0] `EnemyPuppetPatches` пропускает `Awake`/`OnEnable` pre-base, `OnHit`/`OnDie`, `damageColliderEvents` и `Spine.Event`
 - [ ] `C-P0-06` [P0] Рассинхрон `ReviveStateMachine`: тихий KO Хоста, потеря реальных KO и снос i-frames в `WakeFully`
@@ -138,6 +138,12 @@
 > - **Изменения протокола:** нет / повышен `Protocol.Version` до N (что поменялось в wire).
 > - **Проверка:** какие команды/тесты/сценарии прогнаны и их результат.
 > ```
+
+### 2027-01-02 — `fix/explosion-pool-sync` — Codex (funma)
+- **Закрытые ID** — C-P0-03.
+- **Что изменено** — EffectSync.cs и ExplosionMirror.cs снимают метку копии при отключении взрыва и повторной выдаче локальному игроку. Общий путь для Explosion и LightningRingExplosion.
+- **Изменения протокола** — нет, 49.
+- **Проверка** — Release без ошибок и предупреждений, 411 статических патчей Harmony без замечаний, xUnit 68/68, `dotnet run --project tests/ExplosionPool` 100 циклов с имитацией пула. В игре не проверялось.
 
 ### 2027-01-02 — `main` (`6531478`) — Инициализация WIP и аудита
 - **Закрытые ID:** —
