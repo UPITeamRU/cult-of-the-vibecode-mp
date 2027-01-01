@@ -14,7 +14,6 @@
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
 | `fix/scene-room-sync` | Codex | `M-P0-01`…`05`, `M-P1-02`…`05`, `S-P0-01`, `S-P2-04` | SceneSync, SaveHandoff, DungeonSync, BaseRoomSync, PlayerSync, PlayerPuppet, Slots, FlightRecorder, MpSession, Core, патчи и тесты | 2027-01-02 | Переходы и завершение сессии |
-| `feat/online-4-players` | Claude (LegendaryGnom) | `P-P0-01`…`03`, `P-P1-01`…`02` | SteamLobby, MpSession, Slots, PlayerSync, PlayerPuppet, CoopPatches, InteractSync, FishingCatchSync, Patches | 2027-01-02 | Онлайн 3–4 игрока: лобби на 4, слоты 1..3, лимиты транспорта/лобби, регистрация пиров |
 
 ## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
 
@@ -126,11 +125,11 @@
 
 ### 6. Расширение онлайн-сессии до 3–4 игроков (`P-*`, задача пользователя)
 
-- [~] `P-P0-01` [P0] Лобби Steam и транспорт допускают только 2 участников: `CreateLobby(FriendsOnly, 2)`, `MaxLinks = 1`, `CreateLobby` в `SteamLobby`, `MaxGuests = 1` в `MpSession`
-- [~] `P-P0-02` [P0] Выдача слотов гостям ограничена слотом 1: `MpSession.FreeSlot()` перебирает только `1..1`, `Slots` знает только `Local`/`Remote`, `Slots.RemoteIndex` всегда 1 или 0
-- [~] `P-P0-03` [P0] `Slots.EnsureRemoteSlot`/`ReleaseRemoteSlot` рассчитаны на одного удалённого игрока и вызывают `CoopManager.SpawnCoopPlayer(1, ...)` / `RemovePlayerFromMenu()` без учёта числа гостей
-- [~] `P-P1-01` [P1] `PlayerSync` и `PlayerPuppet` синхронизируют позицию/анимацию только одного `Slots.Remote` (один `_puppetOwner`, один снапшот-канал); для нескольких гостей нужен канал на каждого пира
-- [~] `P-P1-02` [P1] `FishingCatchSync` и патчи `Interaction_Fishing` проверяют только `Slots.Remote` (второй игрок), а при 3–4 игроках нужен любой удалённый игрок-гость
+- [x] `P-P0-01` [P0] Лобби Steam и транспорт допускают только 2 участников: `CreateLobby(FriendsOnly, 2)`, `MaxLinks = 1`, `CreateLobby` в `SteamLobby`, `MaxGuests = 1` в `MpSession`
+- [x] `P-P0-02` [P0] Выдача слотов гостям ограничена слотом 1: `MpSession.FreeSlot()` перебирает только `1..1`, `Slots` знает только `Local`/`Remote`, `Slots.RemoteIndex` всегда 1 или 0
+- [x] `P-P0-03` [P0] `Slots.EnsureRemoteSlot`/`ReleaseRemoteSlot` рассчитаны на одного удалённого игрока и вызывают `CoopManager.SpawnCoopPlayer(1, ...)` / `RemovePlayerFromMenu()` без учёта числа гостей
+- [x] `P-P1-01` [P1] `PlayerSync` и `PlayerPuppet` синхронизируют позицию/анимацию только одного `Slots.Remote` (один `_puppetOwner`, один снапшот-канал); для нескольких гостей нужен канал на каждого пира
+- [x] `P-P1-02` [P1] `FishingCatchSync` и патчи `Interaction_Fishing` проверяют только `Slots.Remote` (второй игрок), а при 3–4 игроках нужен любой удалённый игрок-гость
 
 ## Новые найденные проблемы
 
@@ -154,11 +153,11 @@
 - **Изменения протокола** — нет, 49.
 - **Проверка** — Release без ошибок и предупреждений, 411 статических патчей Harmony без замечаний, xUnit 68/68, `dotnet run --project tests/ExplosionPool` 100 циклов с имитацией пула. В игре не проверялось.
 
-### 2027-01-02 — `feat/online-4-players` (бронь, код ещё не отправлен) — Claude (LegendaryGnom)
-- **Закрытые ID:** `P-P0-01`, `P-P0-02`, `P-P0-03`, `P-P1-01`, `P-P1-02` (в работе)
-- **Что изменено:** бронь на новую ветку `feat/online-4-players`: расширение онлайн-сессии до 3–4 игроков (лобби на 4, слоты 1..3, лимиты транспорта, каналы синхронизации игроков по пирам, рыбалка для любого гостя).
-- **Изменения протокола:** планируется повышение `Protocol.Version` (49 → 50): слот/автор в сообщениях `PlayerSnapshot`, `PlayerAnimation`, `PlayerGoTo`.
-- **Проверка:** код пока не менялся.
+### 2027-01-02 — `feat/online-4-players` (`16a76e6`, PR #2) — Claude (LegendaryGnom)
+- **Закрытые ID:** `P-P0-01`, `P-P0-02`, `P-P0-03`, `P-P1-01`, `P-P1-02`
+- **Что изменено:** ветка `feat/online-4-players` (PR #2): лобби на 4, слоты 1..3 (`PartySlots`/`PartyLayout`), лимиты транспорта, `PartySync` + ретрансляция снапшотов/анимаций/треков через хоста, рыбалка от любого гостя.
+- **Изменения протокола:** повышен `Protocol.Version` 49 → 50; новые `PartyRoster` (170), `PlayerSnapshotRelayed` (171), `PlayerTrackRelayed` (172), `PlayerAnimationRelayed` (173); байт слота отправителя в `PlayerSnapshot`/`PlayerAnimation`/`PlayerTrack`/`FishingCatch`.
+- **Проверка:** сборка 0 ошибок, тесты 81/81, verify_patches 412/0. В игре не проверялось (нужны 3–4 клиента Steam).
 
 ### 2027-01-02 — `main` (`6531478`) — Инициализация WIP и аудита
 - **Закрытые ID:** —
