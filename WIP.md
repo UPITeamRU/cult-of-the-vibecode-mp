@@ -1,0 +1,146 @@
+# WIP — Трекер исправлений `COTL-COOP`
+
+Перед началом работы обновите [общую таблицу в ветке `coordination/wip`](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/blob/coordination/wip/WIP.md). Поставьте `[~]`, укажите ветку и автора в Active Locks и отправьте бронь в Git до правок кода. Если другой агент успел занять ID, выберите свободную задачу. Подробный порядок описан в [`AGENTS.md`](AGENTS.md). Локальный разбор проблем находится в `docs/desync-audit-p49.md`.
+
+## Легенда статусов
+
+- `[ ]` — открыто (`open`)
+- `[~]` — в работе (`in_progress`, обязательно указать ветку и автора в таблице ниже)
+- `[x]` — исправлено и проверено (`fixed`, указать ветку/коммит и запись в журнале)
+- `[-]` — отклонено / уже не воспроизводится (`invalid` / `already_fixed`, с коротким пояснением)
+
+## В работе сейчас (Active Locks)
+
+| Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
+|---|---|---|---|---|---|
+| `fix/scene-room-sync` | Codex | `M-P0-01`…`05`, `M-P1-03`…`05`, `S-P0-01`, `S-P2-04` | SceneSync, SaveHandoff, DungeonSync, BaseRoomSync, Slots, FlightRecorder, MpSession, Core, патчи и тесты | 2027-01-02 | Переходы и завершение сессии |
+
+## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
+
+### 1. Движение, переходы, OOB, камера, транспорт (`M-*`)
+
+- [~] `M-P0-01` [P0] Перестановка между `SceneChange` (Lane 1 bulk) и игровыми переходами/эпохами (Lane 0) *(дедуп. с `S-P0-02`)*
+- [~] `M-P0-02` [P0] Удалённая кукла триггерит `RoomLockController.OnTriggerExit2D`, телепортируя локального игрока и захлопывая двери
+- [~] `M-P0-03` [P0] Вечный deadlock `Transitioning`, преждевременный `remote.EndGoToAndStop()` и разрушение коллбэков в `DungeonSync`
+- [~] `M-P0-04` [P0] `BaseRoomSync.OnBaseRoom` поднимает `MpSession.RoomEpoch` до буферизации и оставляет Гостя на чужой эпохе
+- [~] `M-P0-05` [P0] Ошибочные AABB-границы комнат и origin-raycast `PointWithinIsland`
+- [ ] `M-P1-01` [P1] Перегенерация этажа (`BiomeGenerator.Regenerate` / `SetRoom`) не повышает `RoomEpoch`
+- [ ] `M-P1-02` [P1] Тряска физики/скорости/анимаций `PlayerPuppet` и выбросы `SnapshotSmoother`
+- [~] `M-P1-03` [P1] `InferEntryDirection` и игнорируемый `HostSpawn` ломают телепорт-спавны (Boss/Respawn/BaseDoor)
+- [~] `M-P1-04` [P1] `FirstEntryWalk` досрочно запускает `GoToCallback` Ламба на Госте
+- [~] `M-P1-05` [P1] `SceneSync.OnSceneRequest` игнорирует `clientEpoch`; `BaseRoomSync.OnBaseRoomRequest` срывает диалоги/переноску тел
+- [ ] `M-P1-06` [P1] Угон `PlayerGoTo`, устаревший `ReleaseWalk`, `CameraHudPatches`, `Unstick` и `TimeScaleSync`
+- [ ] `M-P2-01` [P2] `MapSync` без эпох, портит `BiomeGenerator.Instance.Seed` и сбрасывает куклу
+- [ ] `M-P2-02` [P2] `DungeonSync.OnRoomRequest` отбрасывает двери `DungeonFirstRoom` и `Exit`
+- [ ] `M-P2-03` [P2] Глобальная FIFO-очередь `RoomRandom` сдвигается при отмене/перекрытии `GenerateRoom.Generate`
+- [ ] `M-P2-04` [P2] Мелкие дыры `GoopDoorSync`, `Checkpoints`, `CameraSync` и `LocalUdpTransport`
+
+### 2. НПС, последователи, база, структуры, взаимодействия (`N-*`)
+
+- [ ] `N-P0-01` [P0] Софтлок Гостя и угон камеры/игрока Хоста при `GuestAction` (`ReapSouls`, `Prison.ReEducate`, `TraitManipulator`, `Ranch`, `Fisherman`)
+- [ ] `N-P0-02` [P0] Перехват магазина Gofernon патчит неверную перегрузку `UIManager.ShowItemSelector`
+- [ ] `N-P0-03` [P0] Ghost-последователи на не-проходимых локациях (`Missionary`/`Demon`/`Dungeon`) и не-эпохированный `FollowerAnim`
+- [ ] `N-P0-04` [P0] Ранчо (`Interaction_Ranchable`), `FollowerPet`, криттеры и world NPC полностью не синхронизируются
+- [ ] `N-P1-01` [P1] `FollowerMovePatches` не блокирует `FixedUpdate`/`EnsureWithinBounds`/`TimedAction` и не согласован с `DrivesLocalPath`
+- [ ] `N-P1-02` [P1] `UILogisticsMenuController.ConfirmLogistics` всегда перезаписывает последний слот
+- [ ] `N-P1-03` [P1] `FollowerRosterSync.OnRoster`/`OnInfos` мутируют списки посреди `RitualSync.Active`; `GuestTick` перетирает 9 списков ID без side effects
+- [ ] `N-P1-04` [P1] `StructureSync` теряет `OnPlaced`/`OnBuildComplete`/`OnProgress` во время `SaveHandoff`/`SceneSync`, а `ResetForSave` не чистит `Deferred`
+- [ ] `N-P1-05` [P1] `StructureDataSync` стопорит обновления при любом открытом меню или Хосте в данже
+- [ ] `N-P1-06` [P1] `FollowerCommandSync` глушит DoF Хоста глобально на 30s и пропускает async `OnConversationNew/End/ShowBW/Pause`
+- [ ] `N-P2-01` [P2] `FollowerSync.HostRecruited`/`HostReindoctrinated` отправляют без проверки `MpSession.IsHost`
+- [ ] `N-P2-02` [P2] Неполные `ResetForSave` в `FollowerMoveSync`, `FollowerRosterSync` и `FollowerSync`
+- [ ] `N-P2-03` [P2] `CultSync.GuestAskQuestionRoutine` утекает `SkipNextStoneDecrement = true` и не валидирует `PlayerTreeUpgrade`
+- [ ] `N-P2-04` [P2] `StructureStateSync.Tick` пропускает новые структуры на первом тике; `RitualSync.OnStart` молча дропается вне `Church`
+- [ ] `N-P2-05` [P2] `InteractSync`: покупки магазинов спавнятся на полу у Хоста; нет синхронизации `TraderTracker.BuyOffset`
+- [ ] `N-P2-06` [P2] `ScanAnimations` без троттлинга, shallow-copy в `CopyInto`, неполный `Look()`
+
+### 3. Диалоги, катсцены, выборы, туториалы, софтлоки (`D-*`)
+
+- [ ] `D-P0-01` [P0] `ConversationSync.OnPlay` вырезает `ActionCallBack`/`EventCallBack`/`CallBack`/`DoctrineResponses`; босс-интро обходят `DoClose` через `Destroy + ClearConversation`
+- [ ] `D-P0-02` [P0] `ConversationSync.OnPlay` передаёт `SetPlayerInactiveOnStart = true`; для `CallOnConversationEnd == false` нет watchdog без `LetterBox`
+- [ ] `D-P0-03` [P0] Нет `convoId` эпохи: старый `_pendingCutsceneEnd` убивает Conv 2; коллизия `_peerOpening`; dual-advance
+- [ ] `D-P0-04` [P0] `SimpleConversationPatches.Share` теряет non-Spine диалоги; `CameraScope.NearLocal` морозит камеру Гостя
+- [ ] `D-P0-05` [P0] `UITarotChoiceOverlayController` отсутствует в `ChoiceMenuSync.KindOf`
+- [ ] `D-P0-06` [P0] Дедлоки ввода: `AllowInputOnlyFromPlayer`, `ForceBlockMenus`, `GameManager.InMenu`, `DialogueWheel` и `Unstick.Free`
+- [ ] `D-P0-07` [P0] Софтлоки `RespawnRoomManager` (`case 8` / `case 9`, итератор `FollowerConsumed`)
+- [ ] `D-P1-01` [P1] `RoutineReplay` (`SinOnboarding`) игнорирует `Feature.Conversations = false`, висит на `DoctrineController.Play` и портит `PlayerFarming.Instance`
+- [ ] `D-P1-02` [P1] `ConversationSync.Tick` (0.85s) двойным `ShowNextLine(true)` скипает строку 0 и показывает `SpeechBubble` поверх доктрин
+- [ ] `D-P1-03` [P1] `TutorialSync` теряет очереди (`_pendingTopic` скаляр), шлёт лишний `open:false` для `-1` и дропает реплеи
+- [ ] `D-P1-04` [P1] `ChoiceMenuSync` отслеживает только одно `_menu` (ломается на стеках меню и `RoutineReplay`)
+- [ ] `D-P1-05` [P1] `RitualSync`: эхо-утечка в `CutsceneSync.CanSend`, гонка `_replaySeq`, преждевременный `OnConversationEnd()`
+- [ ] `D-P1-06` [P1] `RelicLessonSync` спавнит врагов поверх открытого `UIRelicMenuController` (`Time.timeScale = 0f`)
+- [ ] `D-P1-07` [P1] `OnboardingSync.Apply` делает `SetActive(false)` посреди диалога и игнорирует `Feature.Conversations = false`
+- [ ] `D-P1-08` [P1] `SimPauseSync` морозит мир Гостя на приватных диалогах Хоста и блокирует паузу Гостя
+- [ ] `D-P2-01` [P2] `CutscenePatches.ConversationNew`/`ConversationEnd` игнорируют `__runOriginal`; `StillFrozenCheck` выходит навсегда; хрупкий `StackTrace`
+- [ ] `D-P2-02` [P2] Один общий `_anchor`, `NearbySkeleton` возвращает родительский контейнер, `ConversationStart` без эпохи, неполный `OnStopped`
+- [ ] `D-P2-03` [P2] `WriteEntry`/`ReadEntry` меняют местами Host/Guest и теряют VO; `Advanced` шлёт на пустых кликах
+- [ ] `D-P2-04` [P2] `_pendingCutsceneEnd` / `_letterboxStuckSince` переживают смену комнаты/сцены и `Unstick.Free`
+
+### 4. Боёвка, враги, боссы, союзники, FX, HP/ревайв, награды (`C-*`)
+
+- [ ] `C-P0-01` [P0] Глобальное 0.5s окно `VisualSync._mirroringUntil` отравляет реальные снаряды, заклинания и пул Хоста
+- [ ] `C-P0-02` [P0] Зеркальные проклятия (`Spell_Teleport`, `BarrierAbility`, `BlastPush`, `Vortex`, `Fireball`/`Tentacle`/`ProjectileAOE`) пробивают изоляцию
+- [ ] `C-P0-03` [P0] Пулы `Explosion` / `LightningRingExplosion` навсегда отравлены в `VisualSync.Mirrored` на Госте
+- [ ] `C-P0-04` [P0] Бесконечный loop спавна и загрязнение `Health.team2` в `AllySync.OnSpawn`
+- [ ] `C-P0-05` [P0] `EnemyPuppetPatches` пропускает `Awake`/`OnEnable` pre-base, `OnHit`/`OnDie`, `damageColliderEvents` и `Spine.Event`
+- [ ] `C-P0-06` [P0] Рассинхрон `ReviveStateMachine`: тихий KO Хоста, потеря реальных KO и снос i-frames в `WakeFully`
+- [ ] `C-P0-07` [P0] `SharedRewards`: рассинхрон RNG сундуков и вечная блокировка подиумов на Run 2 (нет `RoomEpoch`/run ID)
+- [ ] `C-P1-01` [P1] `MiniBossSync`: зависание не-`FirstMiniBossIntro`, сброс `_host`, удаление закопанного босса
+- [ ] `C-P1-02` [P1] `EnemyMatchRegistry.ReconcileAll`: `pass2` воскрешает `HiddenAsOrphan`, `bossFallback` мешает боссов с обычными
+- [ ] `C-P1-03` [P1] `EnemySync.OnDied` без `BreakBlocking`, `ForceKill` и сброса `InActive`
+- [ ] `C-P1-04` [P1] Многочастные боссы: коллизии `PathOf`, капы 4/96, джиттер `OnPartMove`, пробелы `Resend` и утечка `SpawnPuppet`
+- [ ] `C-P1-05` [P1] `HealthSync.OnDamageRequest`: `dealDamageImmediately: false`, нет эпохи для `b==0`, `Slots.Remote` self-reflection
+- [ ] `C-P1-06` [P1] Гонки `PlayerHealth` vs `PlayerHearts`: `_holdHostUntil`, двойной срез `totalHP`+`HP`, 1s blackout, отмена wipe
+- [ ] `C-P1-07` [P1] Ревайв от Гостя списывает сердца с Хоста и даёт бесплатные 2.5s i-frames; утечка `HealthSync.Bypass`
+- [ ] `C-P1-08` [P1] `AllySync`: порча пулов, неблокируемые `IEnumerator`, нет `Silence` и нет `Demon`/`Familiar`/`AddCharm`
+- [ ] `C-P1-09` [P1] Ловушки и бомбы: `TrapRockFall`, `ForgetPrefabOwners`, `BombTargets`, `FleshBomb`/`PoisonBomb`, `CreateExplosionCustomFX`, `TrapLava`, `EffectSync.OnBomb`
+- [ ] `C-P1-10` [P1] `SharedRewards`: 2s таймаут, безусловный `ChestPatches.Skip`, двойной `Interaction_Tarot`, залипший reroll на Госте
+- [ ] `C-P2-01` [P2] `EnemySync`: чанки >40 врагов отключают `RoomRosterCoverage`, не обнуляется `rb.velocity`, `EnsurePuppetVisibleAndClean` сбрасывает `invincible`/`untouchable`
+- [ ] `C-P2-02` [P2] `TrapEffectPatches.Beam` шлёт двойной `BeamPlay` при первой async-загрузке
+- [ ] `C-P2-03` [P2] `AllySync` и `HazardSync` без `RoomEpoch`, сброса на `OnBiomeLeftRoom` и flip-scale
+- [ ] `C-P2-04` [P2] `CursePatches.NoAimSlowMotionOnline` пропускает `PlayerSpells.SlowMo()` и перетирает `Time.timeScale = 1f`
+- [ ] `C-P2-05` [P2] `VisualSync`: нет `RoomEpoch` на `CurseCast`/`Swipe`/`PlayerTrack`/`ProjectileGone`, неполная кинематика, reorder-дроп чанков и пробелы `Swipe`
+- [ ] `C-P2-06` [P2] `TrinketSync` / `LookSync` / `TweakerBridge`: дропы при `Slots.Remote == null`, NRE, `LastChance` и утечка fleece
+- [ ] `C-P2-07` [P2] Краевые случаи `PodiumSync` Floor 1 / Relic и `HealthPatches.IgnoreStaleWake` / `_wipedSlot`
+
+### 5. Сессия, SaveHandoff, wire, Harmony, тесты (`S-*`)
+
+- [~] `S-P0-01` [P0] `MpSession.Stop()` вызывает `OnStopped` при живых флагах сессии и без `try/catch` по подписчикам
+- [-] `S-P0-02` [P0] *(дубль `M-P0-01`)* Двухполосная гонка `ModSaves` и `SceneChange(withSave=false)` vs `SaveBegin..SaveEnd` — отслеживать через `M-P0-01`
+- [ ] `S-P1-01` [P1] `DlcOwnershipPatches.MirrorHostOwnership` отбрасывает `appId` и выдаёт все 29 DLC
+- [ ] `S-P1-02` [P1] Частичные сбросы в `SaveHandoff.Reset()` и `SaveHandoff.Apply()`
+- [ ] `S-P1-03` [P1] `KnucklebonesSync`: глобальный перехват `BoolUtilities.RandomBool()`, 60s мёртвые циклы, нет эпохи/фичи
+- [ ] `S-P1-04` [P1] Переполнение `int` в чанках `SaveHandoff`/`EditorSync`, утечка blob-ов и накопление `ExpectedFiles`
+- [ ] `S-P1-05` [P1] `ApiParity.OnTable` падает без `'_'` и `SaveRemap.WalkDictionary` молча теряет коллизии
+- [ ] `S-P1-06` [P1] `tools/verify_patches.ps1` пропускает 8 динамических `TargetMethod(s)` классов и не ловит конфликты/приоритеты
+- [ ] `S-P1-07` [P1] `tests/COTL_MP_Steam.Tests` покрывает только `COTL_MP_Steam.Core`
+- [ ] `S-P2-01` [P2] `LocalUdpTransport.Close` сбрасывает полосы раньше отправки `Bye`
+- [ ] `S-P2-02` [P2] `SavePatches` не блокирует `SaveMetaData` и `MakeBaseGameBackUpSave`
+- [ ] `S-P2-03` [P2] `Diagnostics._nextReport` не сбрасывается в `OnStopped`
+- [~] `S-P2-04` [P2] `FlightRecorder.TryComputeBounds` использует AABB `CompositeCollider2D.bounds`
+- [ ] `S-P2-05` [P2] `ModParity.Diff` бросает `ArgumentException` на дубликатах GUID плагинов
+- [ ] `S-P2-06` [P2] `Rejoiner` запускает Steam-поллинг `FriendLobbies.FindLobby` даже в `LocalUdpTransport`
+- [ ] `S-P2-07` [P2] Мелочи lifecycle и стиля: `PingSync`, `ModdedSaves`, `SessionEnd.cs:79`
+- [ ] `S-P2-08` [P2] Мёртвые опкоды `MsgId` и отсутствие `HarmonyPriority`
+
+## Новые найденные проблемы
+
+*(Добавляйте сюда баги, обнаруженные в процессе исправлений, до переноса в аудит.)*
+
+## Журнал изменений (Changelog)
+
+> **Правило:** свежие записи добавлять **сверху**, сразу после этого шаблона.
+>
+> ```markdown
+> ### YYYY-MM-DD — <ветка / коммит> — <автор / модель>
+> - **Закрытые ID:** `M-P0-02`, ...
+> - **Что изменено:** какие файлы изменены и суть принятого решения.
+> - **Изменения протокола:** нет / повышен `Protocol.Version` до N (что поменялось в wire).
+> - **Проверка:** какие команды/тесты/сценарии прогнаны и их результат.
+> ```
+
+### 2027-01-02 — `main` (`6531478`) — Инициализация WIP и аудита
+- **Закрытые ID:** —
+- **Что изменено:** добавлены `AGENTS.md`, `WIP.md` и аудит `docs/desync-audit-p49.md` (90 уникальных подтверждённых находок без предписанных решений: 24 P0, 37 P1, 29 P2; `S-P0-02` дедуплицирован с `M-P0-01`).
+- **Изменения протокола:** нет (`Protocol.Version = 49`).
+- **Проверка:** код мода не менялся.
