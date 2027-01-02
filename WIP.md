@@ -13,7 +13,7 @@
 
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
-| `fix/offering-fishing-position` | Codex | P-P1-05, P-P1-06, P-P1-07, P-P1-08 | InteractSync, FishingCatchSync, PlayerSync/Puppet, Interaction_DLCShrine, Protocol, тесты и песочница | 2027-01-02 | Отчёт игроков на 0.2.1 |
+| *(свободно)* | — | — | — | — | — |
 
 ## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
 
@@ -134,10 +134,10 @@
 
 ## Новые найденные проблемы
 
-- [~] `P-P1-05` [P1] Сбор подношений в сетевой игре
-- [~] `P-P1-06` [P1] Рыбалка и получение улова гостем
-- [~] `P-P1-07` [P1] Расхождение позиции второго игрока и его сетевой копии
-- [~] `P-P1-08` [P1] Запуск зимнего DLC после подношения грибов у обоих игроков
+- [x] `P-P1-05` [P1] Сбор подношений в сетевой игре *(ветка `fix/offering-fishing-position`, `1cbe412`)*
+- [x] `P-P1-06` [P1] Рыбалка и получение улова гостем *(ветка `fix/offering-fishing-position`, `1cbe412`)*
+- [x] `P-P1-07` [P1] Расхождение позиции второго игрока и его сетевой копии *(ветка `fix/offering-fishing-position`, `1cbe412`)*
+- [x] `P-P1-08` [P1] Запуск зимнего DLC после подношения грибов у обоих игроков *(ветка `fix/offering-fishing-position`, `1cbe412`)*
 - [x] `M-P1-07` [P1] Если карта у пентаграммы закрылась без обработчика отмены и перехода в другую сцену, локальный игрок оставался в `CustomAnimation`. Исправлено в `fix/pentagram-return`.
 - [x] `P-P1-04` [P1] При трёх игроках `Interaction_DLCShrine.Update` выбрасывает `IndexOutOfRangeException` каждый кадр на хосте и у обоих гостей (S08). *(ветка `fix/scene-room-sync`)*
 
@@ -152,6 +152,17 @@
 > - **Изменения протокола:** нет / повышен `Protocol.Version` до N (что поменялось в wire).
 > - **Проверка:** какие команды/тесты/сценарии прогнаны и их результат.
 > ```
+
+### 2027-01-02 — `fix/offering-fishing-position` (`1cbe412`) — Codex + Antigravity (Gemini)
+- **Закрытые ID:** `P-P1-05`, `P-P1-06`, `P-P1-07`, `P-P1-08`.
+- **Что изменено:**
+  - **Статуи подношений (`P-P1-05`):** `ResourceChestSync`, `InteractSync`, `StructureDataSync` — `Interaction_OfferingShrine` переведён на хост-авторитетный сбор (`CollectResources` с per-peer `RoomActionSequence` и адресным `GuestActionResult`), добавлено обновление визуала `shrine.ShowItem()` при синхронизации `StructureData` на госте.
+  - **Рыбалка (`P-P1-06`):** `StructurePatches`, `FishingCatchSync`, `CutsceneSync` — расширен массив `states` до 4 и ограничен цикл отмены (`LimitFishingCancel`), добавлена защита повторного `OnInteract` (`ProtectActiveCast`), `HarmonyPriority(Priority.First)` на `InventoryItem.Spawn`, fallback-поиск активной точки рыбалки на хосте и `FishingCatchSync.IsLocalFishing`, блокирующий ложный `letterbox-autofree` (через 7 с, т.к. `UIFishingOverlayController._addToActiveMenus == false`) и сброс `OnConversationEnd`/`LetterBoxHide` во время вываживания.
+  - **Позиции игроков (`P-P1-07`):** `WalkableRoom`, `SnapshotSmoother`, `PlayerPuppet`, `PlayerSync`, `WalkOrderPatches` (`HubEntryWalk`), `FlightRecorder` — отключён ошибочный клэмп по водному коллайдеру `HubShore` и по строительной сетке вне подземелий (`PuppetBounds`), `PlayerPuppet` перенесён в `LateUpdate` с компенсацией половины RTT и более точными параметрами сглаживания (`snapDistance=2.25`, `followSharpness=34`), исправлено прореживание частоты отправки (`_nextSnapshot`) и порог скорости (`dt >= 0.008`), добавлен `HubEntryWalk` для `HubManager.DelayPlayerGoToAndStop` (кукла больше не убегает локально при входе в хабы), и `awaitingPlacement` в `FlightRecorder` учитывает `MMTransition.IsPlaying`/`SceneSync.HasPending`.
+  - **Событие Woolhaven и первый снег (`P-P1-08`):** `WoolhavenSync`, `ProgressSync`, `CutsceneSync`, `WeatherWire` (`Core`), `DayTimeSync`, `GuestMirror` — зеркалирование первого подношения 5 грибов (`WoolhavenSync.CutsceneOp = 11`: анимация грибов, общий `CutsceneSync.OpenShared`, мгновенная отправка инвентаря/прогресса `YngyaOffering`/`RevealedBaseYngyaShrine`/`DisableYngyaShrine`, `RefreshShrine`, первый снег и SFX); исправлено знаковое кодирование `WeatherStrength` (`Dusting = -1` больше не превращается в `255` при тиках `DayTimeSync`).
+  - **Тесты и инструменты:** добавлены `Protocol52Tests`, `GameplayProbe`, сценарии `S10_CoopActivities` (включая удержание вываживания 8,5 с) и `S11_FirstSnow` (с проверкой сохранения `Snowing(Dusting)`), поддержка `HarmonyTranspiler` в `verify_patches.ps1`, обновлён `README.md`.
+- **Изменения протокола:** повышен `Protocol.Version` с 51 до 52, версия мода 0.2.2 (`Plugin.cs`, `AssemblyInfo.cs`, `COTL_MP_Steam.Core.csproj`). Добавлен опкод `CutsceneOp = 11` (`WoolhavenSync`) в `MsgId.Cutscene`; поле силы погоды в `MsgId.DayTime` интерпретируется как знаковый байт (`sbyte`, `Dusting = -1`).
+- **Проверка:** `deploy_mod.ps1 -Build -Package` — 0 ошибок и 0 предупреждений, xUnit `107/107`, Harmony `428/428`, `flight_diff.py` `13/13`, `udp_chaos_proxy.py` `2/2`, `ExplosionPool` 100 циклов; собран `local/release/COTL-COOP-protocol52.zip`. В двух-/трёхклиентной песочнице с 0 расхождений пройдены: `S10_CoopActivities` (283/283 кадра, статуя + 8,5 с вываживание + улов + пирс), `S11_FirstSnow` (301/301 кадр, 5 грибов + `Snowing(Dusting)` + диалог + декор), `S02_BaseDoors -Chaos` (189/189 кадров, RTT 120 мс / 5% потерь), `S06_BaseResources` (321/321 кадр), `S08_PartyJoin -PartySize 3` (1119/1119 кадров, 3 игрока в допуске 0,25 ед.). В логах `S10`/`S11` 0 ошибок и предупреждений. Реальные Steam-приглашения не проверялись.
 
 ### 2027-01-02 — `fix/visual-mirror-pool` (`fb60fb6`) — Antigravity (Gemini)
 - **Закрытые ID:** `C-P0-01`.
