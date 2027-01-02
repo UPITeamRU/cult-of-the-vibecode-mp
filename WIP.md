@@ -13,7 +13,7 @@
 
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
-| `fix/scene-room-sync` | Codex | `M-P0-01`…`05`, `M-P1-02`…`05`, `S-P0-01`, `S-P2-04` | SceneSync, SaveHandoff, DungeonSync, BaseRoomSync, PlayerSync, PlayerPuppet, Slots, FlightRecorder, MpSession, Core, патчи и тесты | 2027-01-02 | Переходы и завершение сессии |
+| `fix/scene-room-sync` | Codex | `M-P0-01`…`05`, `M-P1-02`…`05`, `S-P0-01`, `S-P2-04`, `P-P1-03`, `P-P1-04` | SceneSync, SaveHandoff, DungeonSync, BaseRoomSync, PlayerSync, PlayerPuppet, Slots, FlightRecorder, CoopPatches, MpSession, LocalUdpTransport, ContentSync, tools/run_dual_sandbox, Core, патчи и тесты | 2027-01-02 | Переходы, завершение сессии и тест нескольких гостей, протокол 51 |
 
 ## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
 
@@ -130,10 +130,11 @@
 - [x] `P-P0-03` [P0] `Slots.EnsureRemoteSlot`/`ReleaseRemoteSlot` рассчитаны на одного удалённого игрока и вызывают `CoopManager.SpawnCoopPlayer(1, ...)` / `RemovePlayerFromMenu()` без учёта числа гостей
 - [x] `P-P1-01` [P1] `PlayerSync` и `PlayerPuppet` синхронизируют позицию/анимацию только одного `Slots.Remote` (один `_puppetOwner`, один снапшот-канал); для нескольких гостей нужен канал на каждого пира
 - [x] `P-P1-02` [P1] `FishingCatchSync` и патчи `Interaction_Fishing` проверяют только `Slots.Remote` (второй игрок), а при 3–4 игроках нужен любой удалённый игрок-гость
+- [~] `P-P1-03` [P1] При подключении следующего гостя ContentManifest и начальный SaveHandoff уходят всей группе. Локальная песочница поддерживает одного гостя и не проверяет ретрансляцию между гостями.
 
 ## Новые найденные проблемы
 
-*(Добавляйте сюда баги, обнаруженные в процессе исправлений, до переноса в аудит.)*
+- [~] `P-P1-04` [P1] При трёх игроках `Interaction_DLCShrine.Update` выбрасывает `IndexOutOfRangeException` каждый кадр на хосте и у обоих гостей (S08).
 
 ## Журнал изменений (Changelog)
 
