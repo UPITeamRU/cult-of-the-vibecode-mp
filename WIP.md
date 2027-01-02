@@ -14,6 +14,7 @@
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
 | `fix/offering-fishing-position` | Codex | P-P1-05, P-P1-06, P-P1-07, P-P1-08 | InteractSync, FishingCatchSync, PlayerSync/Puppet, Interaction_DLCShrine, Protocol, тесты и песочница | 2027-01-02 | Отчёт игроков на 0.2.1 |
+| `fix/enemy-ally-puppets` | Antigravity (Gemini) | C-P0-04, C-P0-05, C-P1-02, C-P1-03 | EnemyMatchRegistry, AllySync, EnemySync, EnemyPatches, EnemyPuppetPatches, EnemyPuppetRoutinePatches, тесты | 2027-01-02 | Без изменения Protocol.Version (51) |
 
 ## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
 
@@ -81,13 +82,13 @@
 - [ ] `C-P0-01` [P0] Глобальное 0.5s окно `VisualSync._mirroringUntil` отравляет реальные снаряды, заклинания и пул Хоста
 - [ ] `C-P0-02` [P0] Зеркальные проклятия (`Spell_Teleport`, `BarrierAbility`, `BlastPush`, `Vortex`, `Fireball`/`Tentacle`/`ProjectileAOE`) пробивают изоляцию
 - [x] `C-P0-03` [P0] (`fix/explosion-pool-sync`) Пулы `Explosion` / `LightningRingExplosion` навсегда отравлены в `VisualSync.Mirrored` на Госте
-- [ ] `C-P0-04` [P0] Бесконечный loop спавна и загрязнение `Health.team2` в `AllySync.OnSpawn`
-- [ ] `C-P0-05` [P0] `EnemyPuppetPatches` пропускает `Awake`/`OnEnable` pre-base, `OnHit`/`OnDie`, `damageColliderEvents` и `Spine.Event`
+- [~] `C-P0-04` [P0] Бесконечный loop спавна и загрязнение `Health.team2` в `AllySync.OnSpawn`
+- [~] `C-P0-05` [P0] `EnemyPuppetPatches` пропускает `Awake`/`OnEnable` pre-base, `OnHit`/`OnDie`, `damageColliderEvents` и `Spine.Event`
 - [ ] `C-P0-06` [P0] Рассинхрон `ReviveStateMachine`: тихий KO Хоста, потеря реальных KO и снос i-frames в `WakeFully`
 - [ ] `C-P0-07` [P0] `SharedRewards`: рассинхрон RNG сундуков и вечная блокировка подиумов на Run 2 (нет `RoomEpoch`/run ID)
 - [ ] `C-P1-01` [P1] `MiniBossSync`: зависание не-`FirstMiniBossIntro`, сброс `_host`, удаление закопанного босса
-- [ ] `C-P1-02` [P1] `EnemyMatchRegistry.ReconcileAll`: `pass2` воскрешает `HiddenAsOrphan`, `bossFallback` мешает боссов с обычными
-- [ ] `C-P1-03` [P1] `EnemySync.OnDied` без `BreakBlocking`, `ForceKill` и сброса `InActive`
+- [~] `C-P1-02` [P1] `EnemyMatchRegistry.ReconcileAll`: `pass2` воскрешает `HiddenAsOrphan`, `bossFallback` мешает боссов с обычными
+- [~] `C-P1-03` [P1] `EnemySync.OnDied` без `BreakBlocking`, `ForceKill` и сброса `InActive`
 - [ ] `C-P1-04` [P1] Многочастные боссы: коллизии `PathOf`, капы 4/96, джиттер `OnPartMove`, пробелы `Resend` и утечка `SpawnPuppet`
 - [ ] `C-P1-05` [P1] `HealthSync.OnDamageRequest`: `dealDamageImmediately: false`, нет эпохи для `b==0`, `Slots.Remote` self-reflection
 - [ ] `C-P1-06` [P1] Гонки `PlayerHealth` vs `PlayerHearts`: `_holdHostUntil`, двойной срез `totalHP`+`HP`, 1s blackout, отмена wipe
