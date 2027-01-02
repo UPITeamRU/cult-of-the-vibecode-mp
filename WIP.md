@@ -13,7 +13,7 @@
 
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
-| `fix/scene-room-sync` | Codex | `M-P0-01`…`05`, `M-P1-02`…`05`, `S-P0-01`, `S-P2-04`, `P-P1-03` | SceneSync, SaveHandoff, DungeonSync, BaseRoomSync, PlayerSync, PlayerPuppet, Slots, FlightRecorder, MpSession, LocalUdpTransport, ContentSync, tools/run_dual_sandbox, Core, патчи и тесты | 2027-01-02 | Переходы, завершение сессии и тест нескольких гостей, протокол 51 |
+| `fix/scene-room-sync` | Codex | `M-P0-01`…`05`, `M-P1-02`…`05`, `S-P0-01`, `S-P2-04`, `P-P1-03`, `P-P1-04` | SceneSync, SaveHandoff, DungeonSync, BaseRoomSync, PlayerSync, PlayerPuppet, Slots, FlightRecorder, CoopPatches, MpSession, LocalUdpTransport, ContentSync, tools/run_dual_sandbox, Core, патчи и тесты | 2027-01-02 | Переходы, завершение сессии и тест нескольких гостей, протокол 51 |
 
 ## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
 
@@ -134,7 +134,7 @@
 
 ## Новые найденные проблемы
 
-*(Добавляйте сюда баги, обнаруженные в процессе исправлений, до переноса в аудит.)*
+- [~] `P-P1-04` [P1] При трёх игроках `Interaction_DLCShrine.Update` выбрасывает `IndexOutOfRangeException` каждый кадр на хосте и у обоих гостей (S08).
 
 ## Журнал изменений (Changelog)
 
