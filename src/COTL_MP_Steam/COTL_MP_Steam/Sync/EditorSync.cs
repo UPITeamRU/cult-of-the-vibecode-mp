@@ -4,6 +4,7 @@ using System.IO;
 using System.Reflection;
 using BepInEx.Bootstrap;
 using COTL_MP_Steam.Content;
+using COTL_MP_Steam.Core.Sync;
 using COTL_MP_Steam.Net;
 using COTL_MP_Steam.Session;
 using COTL_MP_Steam.UI;
@@ -26,15 +27,6 @@ internal static class EditorSync
 		public bool Begun;
 	}
 
-	private sealed class Incoming
-	{
-		public byte Channel;
-
-		public byte[] Data;
-
-		public int Received;
-	}
-
 	private sealed class Expected
 	{
 		public long Size;
@@ -52,15 +44,11 @@ internal static class EditorSync
 
 	private const int MaxUnreliableBytes = 1100;
 
-	private const int MaxBlobBytes = 67108864;
-
-	private const int MaxOpenBlobs = 4;
-
 	private const string EditorNetTypeName = "CustomSpineLoader.MapEditor.Net.EditorNet";
 
 	private static readonly Queue<Outgoing> Pending = new Queue<Outgoing>();
 
-	private static readonly Dictionary<int, Incoming> Blobs = new Dictionary<int, Incoming>();
+	private static readonly EditorTransfers<RemotePeer> Blobs = new EditorTransfers<RemotePeer>();
 
 	private static readonly Dictionary<string, Expected> ExpectedFiles = new Dictionary<string, Expected>(StringComparer.OrdinalIgnoreCase);
 
@@ -235,6 +223,7 @@ internal static class EditorSync
 		MpSession.Register(MsgId.EditorBlobChunk, OnBlobChunk);
 		MpSession.Register(MsgId.EditorBlobEnd, OnBlobEnd);
 		MpSession.Register(MsgId.EditorFiles, OnFiles);
+		MpSession.OnPeerLeft += Blobs.Disconnect;
 		FileTransfer.OnFileReceived += OnFileReceived;
 		MpSession.OnTick += Tick;
 		MpSession.OnStopped += Stop;
@@ -405,6 +394,7 @@ internal static class EditorSync
 
 	private static void Tick()
 	{
+		Blobs.Expire(Time.realtimeSinceStartup);
 		if (!MpSession.Connected)
 		{
 			return;
@@ -457,69 +447,38 @@ internal static class EditorSync
 		}
 	}
 
-	private static void OnBlobBegin(NetReader reader)
+	private static void OnBlobBegin(RemotePeer peer, NetReader reader)
 	{
-		int num = reader.ReadInt();
-		byte b = reader.ReadByte();
-		int num2 = reader.ReadInt();
-		if (num2 <= 0 || num2 > 67108864)
-		{
-			MpLog.Warn($"editor: blob {num} on channel {b} announces {num2} bytes; refused");
-			return;
-		}
-		if (!Blobs.ContainsKey(num) && Blobs.Count >= 4)
-		{
-			MpLog.Warn($"editor: blob {num} refused; {Blobs.Count} blobs are still open");
-			return;
-		}
-		Blobs[num] = new Incoming
-		{
-			Channel = b,
-			Data = new byte[num2]
-		};
-		MpLog.Info($"editor: blob {num} begin, channel {b}, {Size(num2)}");
+		int id = reader.ReadInt();
+		byte channel = reader.ReadByte();
+		int size = reader.ReadInt();
+		if (!Installed) return;
+		if (!Blobs.Begin(peer, id, channel, size, Time.realtimeSinceStartup))
+			MpLog.Warn($"editor: refused blob {id} from slot {peer.Slot} ({size} bytes)");
 	}
 
-	private static void OnBlobChunk(NetReader reader)
+	private static void OnBlobChunk(RemotePeer peer, NetReader reader)
 	{
-		int num = reader.ReadInt();
-		int num2 = reader.ReadInt();
-		byte[] array = reader.ReadBytes();
-		if (!Blobs.TryGetValue(num, out var value))
-		{
-			return;
-		}
-		if (num2 < 0 || num2 + array.Length > value.Data.Length)
-		{
-			MpLog.Warn($"editor: blob {num} chunk at {num2} ({array.Length} bytes) is out of range; blob dropped");
-			Blobs.Remove(num);
-			return;
-		}
-		Buffer.BlockCopy(array, 0, value.Data, num2, array.Length);
-		value.Received += array.Length;
+		if (!Installed) return;
+		int id = reader.ReadInt();
+		int offset = reader.ReadInt();
+		byte[] data = reader.ReadBytes();
+		bool accepted = Blobs.Append(peer, id, offset, data, Time.realtimeSinceStartup);
 		if (Verbose)
-		{
-			MpLog.Info($"editor: blob {num} chunk at {num2}, {array.Length} bytes");
-		}
+			MpLog.Info($"editor: slot {peer.Slot} blob {id} offset {offset}, {data.Length} bytes, accepted={accepted}");
 	}
 
-	private static void OnBlobEnd(NetReader reader)
+	private static void OnBlobEnd(RemotePeer peer, NetReader reader)
 	{
-		int num = reader.ReadInt();
-		if (!Blobs.TryGetValue(num, out var value))
+		if (!Installed) return;
+		int id = reader.ReadInt();
+		if (!Blobs.Finish(peer, id, Time.realtimeSinceStartup, out var channel, out var payload))
 		{
-			MpLog.Warn($"editor: blob {num} ended but was never begun here");
-			return;
-		}
-		Blobs.Remove(num);
-		if (value.Received != value.Data.Length)
-		{
-			MpLog.Warn($"editor: blob {num} reassembly incomplete: {value.Received} of {value.Data.Length} bytes; dropped");
+			MpLog.Warn($"editor: missing or incomplete blob {id} from slot {peer.Slot}");
 			return;
 		}
 		_blobsReceived++;
-		MpLog.Info($"editor: blob {num} end, {Size(value.Data.Length)} reassembled");
-		Deliver(value.Channel, value.Data, "blob");
+		Deliver(channel, payload, "blob");
 	}
 
 	internal static void Ship(IReadOnlyList<string> relativePaths)
