@@ -655,15 +655,46 @@ internal static class EnemySync
 	}
 
 	/// <summary>
-	/// Called in a UnitObject.OnEnable Prefix so EnemySync.IsPuppet is ALREADY true
-	/// before subclass override OnEnable() calls StartCoroutine (e.g. EnemyScuttleSwiper.Hidden).
+	/// Called in UnitObject and subclass OnEnable Prefixes so EnemySync.IsPuppet is ALREADY true
+	/// before subclass override OnEnable() subscribes Spine events, enables damage colliders,
+	/// or calls StartCoroutine (e.g. EnemyBat, EnemySummonerLightning, EnemyScuttleSwiper).
 	/// </summary>
 	public static void MarkGuestPuppetEarly(UnitObject unit)
 	{
-		if (MpSession.Active && MpSession.IsClient && unit != null && IsEnemy(unit))
+		if (!MpSession.Active || !MpSession.IsClient || unit == null || AllySync.IsSpawningPuppet || AllySync.IsPuppet(unit))
 		{
-			Puppets.Add(unit);
+			return;
+		}
+		Health health = (unit.health != null) ? unit.health : unit.GetComponent<Health>();
+		if (health == null || health.team != Health.Team.Team2 || health.isPlayer)
+		{
+			return;
+		}
+		if (Puppets.Add(unit))
+		{
 			unit.UsePathing = false;
+			DisablePuppetDamageColliders(unit);
+		}
+		else
+		{
+			unit.UsePathing = false;
+		}
+	}
+
+	internal static void DisablePuppetDamageColliders(UnitObject unit)
+	{
+		if (unit == null)
+		{
+			return;
+		}
+		ColliderEvents[] colliders = unit.GetComponentsInChildren<ColliderEvents>(includeInactive: true);
+		for (int i = 0; i < colliders.Length; i++)
+		{
+			ColliderEvents ce = colliders[i];
+			if (ce != null && ce.gameObject != unit.gameObject && ce.gameObject.activeSelf)
+			{
+				ce.SetActive(active: false);
+			}
 		}
 	}
 
@@ -959,7 +990,7 @@ internal static class EnemySync
 
 	public static void OnEnemyEnabled(UnitObject unit)
 	{
-		if (!MpSession.Active || !IsEnemy(unit))
+		if (!MpSession.Active || AllySync.IsSpawningPuppet || AllySync.IsPuppet(unit) || !IsEnemy(unit))
 		{
 			return;
 		}
@@ -1118,7 +1149,7 @@ internal static class EnemySync
 			PendingModifiers.Remove(netId);
 			if (mod != byte.MaxValue)
 			{
-				entry.Unit.ForceSetModifier((EnemyModifier.ModifierType)mod);
+				ApplyModifierSafe(entry.Unit, (EnemyModifier.ModifierType)mod);
 			}
 		}
 
@@ -1212,6 +1243,7 @@ internal static class EnemySync
 				colliders[i].enabled = true;
 			}
 		}
+		DisablePuppetDamageColliders(unit);
 	}
 
 	private static void OnSpawn(NetReader reader)
@@ -1775,7 +1807,7 @@ internal static class EnemySync
 
 	public static void OnEnemyDisabled(UnitObject unit)
 	{
-		if (unit == null)
+		if (unit == null || AllySync.IsPuppet(unit))
 		{
 			return;
 		}
@@ -2240,6 +2272,35 @@ internal static class EnemySync
 		MarkBoss(health);
 	}
 
+	private static bool ForceKillHealth(Health health, Vector3 attackLocation)
+	{
+		bool previous = HealthSync.Bypass;
+		HealthSync.Bypass = true;
+		try
+		{
+			// A normal hit can be rejected in the last replicated guard, charmed buffer,
+			// or inactive/burrowed state. Use the native ForceKill path with BreakBlocking.
+			health.enabled = true;
+			health.invincible = false;
+			health.untouchable = false;
+			if (health.IsCharmedBuffer)
+			{
+				health.ClearCharm();
+			}
+			if (health.state != null && health.state.CURRENT_STATE == StateMachine.State.InActive)
+			{
+				health.state.CURRENT_STATE = StateMachine.State.Idle;
+			}
+			health.DealDamage(Mathf.Max(99999f, health.CurrentHP), health.gameObject, attackLocation,
+				BreakBlocking: true, Health.AttackTypes.Melee, dealDamageImmediately: true, Health.AttackFlags.ForceKill);
+			return health == null || health.CurrentHP <= 0f;
+		}
+		finally
+		{
+			HealthSync.Bypass = previous;
+		}
+	}
+
 	internal static bool ApplyBossDeath(Health health)
 	{
 		if (health.CurrentHP <= 0f)
@@ -2255,23 +2316,12 @@ internal static class EnemySync
 			entry.Died = true;
 			VisualSync.StopObjectAudioLoops(unit.gameObject);
 		}
-		bool previous = HealthSync.Bypass;
-		HealthSync.Bypass = true;
 		try
 		{
-			// A normal hit can be rejected in the last replicated guard or
-			// inactive state. Use the native death path on the tracked actor.
-			health.enabled = true;
-			health.invincible = health.untouchable = false;
-			if (health.state != null && health.state.CURRENT_STATE == StateMachine.State.InActive)
-				health.state.CURRENT_STATE = StateMachine.State.Idle;
-			health.DealDamage(Mathf.Max(99999f, health.CurrentHP), health.gameObject, health.transform.position,
-				BreakBlocking: true, Health.AttackTypes.Melee, dealDamageImmediately: true, Health.AttackFlags.ForceKill);
-			return health == null || health.CurrentHP <= 0f;
+			return ForceKillHealth(health, health.transform.position);
 		}
 		finally
 		{
-			HealthSync.Bypass = previous;
 			if (entry != null && health != null && health.CurrentHP > 0f)
 				entry.Died = false;
 		}
@@ -3055,7 +3105,7 @@ internal static class EnemySync
 		{
 			return;
 		}
-		if (value.Died || health.HP <= 0f)
+		if (value.Died || health.CurrentHP <= 0f)
 		{
 			Diagnostics.Count("death-repeat");
 			return;
@@ -3068,18 +3118,16 @@ internal static class EnemySync
 			Forget(value);
 			return;
 		}
-		GameObject attacker = ((Slots.Local != null) ? Slots.Local.gameObject : value.Unit.gameObject);
-		HealthSync.Bypass = true;
 		try
 		{
-			health.enabled = true;
-			health.invincible = false;
-			health.untouchable = false;
-			health.DealDamage(99999f, attacker, attackLocation, BreakBlocking: false, Health.AttackTypes.Melee, dealDamageImmediately: true);
+			ForceKillHealth(health, attackLocation);
 		}
 		finally
 		{
-			HealthSync.Bypass = false;
+			if (health != null && health.CurrentHP > 0f)
+			{
+				value.Died = false;
+			}
 		}
 	}
 
@@ -3117,6 +3165,40 @@ internal static class EnemySync
 		ApplyOrQueueModifier(key, b);
 	}
 
+	private static void ApplyModifierSafe(UnitObject unit, EnemyModifier.ModifierType modifierType)
+	{
+		if (unit == null)
+		{
+			return;
+		}
+		if (unit.modifier != null)
+		{
+			if (unit.modifier.Modifier == modifierType)
+			{
+				return;
+			}
+			float previousHp = (unit.health != null) ? unit.health.HP : 0f;
+			float previousTotalHp = (unit.health != null) ? unit.health.totalHP : 0f;
+			if (unit.modifierIcon != null)
+			{
+				unit.RemoveModifier();
+			}
+			else
+			{
+				if (unit.health != null && unit.modifier.HealthMultiplier > 0f)
+				{
+					unit.health.totalHP /= unit.modifier.HealthMultiplier;
+				}
+				unit.modifier = null;
+			}
+			if (unit.health != null && previousTotalHp > 0f)
+			{
+				unit.health.HP = Mathf.Clamp(previousHp, 0f, unit.health.totalHP);
+			}
+		}
+		unit.ForceSetModifier(modifierType);
+	}
+
 	private static void ApplyOrQueueModifier(int netId, byte modifier)
 	{
 		if (modifier == byte.MaxValue)
@@ -3125,7 +3207,7 @@ internal static class EnemySync
 		}
 		if (ById.TryGetValue(netId, out var value) && value.Unit != null)
 		{
-			value.Unit.ForceSetModifier((EnemyModifier.ModifierType)modifier);
+			ApplyModifierSafe(value.Unit, (EnemyModifier.ModifierType)modifier);
 		}
 		else
 		{

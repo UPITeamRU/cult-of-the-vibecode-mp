@@ -40,6 +40,18 @@ internal static class AllySync
 		public SnapshotSmoother Smoother;
 
 		public bool HasTarget;
+
+		public Health.Team OriginalTeam;
+
+		public bool OriginalTeamSaved;
+
+		public bool OriginalUsePathing;
+
+		public bool OriginalInvincible;
+
+		public bool OriginalUntouchable;
+
+		public bool Restored;
 	}
 
 	private const float SnapshotInterval = 0.05f;
@@ -58,11 +70,28 @@ internal static class AllySync
 
 	private static readonly HashSet<string> Unresolved = new HashSet<string>();
 
+	private static int _spawningDepth;
+
 	private static int _nextId;
 
 	private static uint _snapshotSeq;
 
 	private static float _nextSnapshot;
+
+	internal static bool IsSpawningPuppet => _spawningDepth > 0;
+
+	internal static void MarkPuppetEarly(UnitObject unit)
+	{
+		if (!IsSpawningPuppet || unit == null)
+		{
+			return;
+		}
+		if (PuppetUnits.Add(unit))
+		{
+			unit.UsePathing = false;
+			EnemySync.DisablePuppetDamageColliders(unit);
+		}
+	}
 
 	public static void Register()
 	{
@@ -84,11 +113,46 @@ internal static class AllySync
 			{
 				VisualSync.StopObjectAudioLoops(value.Unit.gameObject);
 				VisualSync.UnmarkMirrored(value.Unit.gameObject);
+				RestorePuppetState(value, forActiveRecycle: false);
 			}
 		}
 		PuppetsById.Clear();
 		PuppetUnits.Clear();
+		_spawningDepth = 0;
 		_snapshotSeq = 0u;
+	}
+
+	private static void RestorePuppetState(Puppet puppet, bool forActiveRecycle)
+	{
+		if (puppet == null || puppet.Restored || puppet.Unit == null)
+		{
+			return;
+		}
+		puppet.Restored = true;
+		puppet.Unit.UsePathing = puppet.OriginalUsePathing;
+		Health health = puppet.Unit.health;
+		if (health == null)
+		{
+			return;
+		}
+		health.invincible = puppet.OriginalInvincible;
+		health.untouchable = puppet.OriginalUntouchable;
+		if (!puppet.OriginalTeamSaved || health.team == puppet.OriginalTeam)
+		{
+			return;
+		}
+		if (forActiveRecycle && puppet.Unit.gameObject.activeInHierarchy)
+		{
+			// Restore team right before ObjectPool.Recycle deactivates the object so Health.OnDisable
+			// removes it from the restored team list and leaves the pooled prefab clean.
+			Health.AddToTeam(health, puppet.OriginalTeam);
+		}
+		else
+		{
+			// Already disabling/inactive: detach from current team list without re-adding to Health.team2.
+			health.RemoveFromTeam();
+			health.team = puppet.OriginalTeam;
+		}
 	}
 
 	public static bool IsPuppet(UnitObject unit)
@@ -115,7 +179,7 @@ internal static class AllySync
 
 	public static void OnUnitEnabled(UnitObject unit)
 	{
-		if (MpSession.Connected && IsAlly(unit) && !PuppetUnits.Contains(unit) && !OwnedByUnit.ContainsKey(unit))
+		if (_spawningDepth <= 0 && MpSession.Connected && IsAlly(unit) && !PuppetUnits.Contains(unit) && !OwnedByUnit.ContainsKey(unit))
 		{
 			int id = ((MpSession.IsHost ? 1 : 2) << 24) | (++_nextId & 0xFFFFFF);
 			uint roomEpoch = MpSession.RoomEpoch;
@@ -172,6 +236,7 @@ internal static class AllySync
 			{
 				if (item.Value.Unit == unit)
 				{
+					RestorePuppetState(item.Value, forActiveRecycle: false);
 					list.Add(item.Key);
 				}
 			}
@@ -265,7 +330,21 @@ internal static class AllySync
 		try
 		{
 			Transform parent = ((GenerateRoom.Instance != null) ? GenerateRoom.Instance.transform : null);
-			GameObject gameObject2 = ObjectPool.Spawn(gameObject, parent, vector, Quaternion.identity);
+			UnitObject prefabUnit = gameObject.GetComponent<UnitObject>();
+			Health prefabHealth = gameObject.GetComponent<Health>();
+			bool origUsePathing = prefabUnit == null || prefabUnit.UsePathing;
+			bool origInvincible = prefabHealth != null && prefabHealth.invincible;
+			bool origUntouchable = prefabHealth != null && prefabHealth.untouchable;
+			GameObject gameObject2;
+			_spawningDepth++;
+			try
+			{
+				gameObject2 = ObjectPool.Spawn(gameObject, parent, vector, Quaternion.identity);
+			}
+			finally
+			{
+				_spawningDepth--;
+			}
 			gameObject2.transform.position = vector;
 			if (num2 > 0f)
 			{
@@ -274,6 +353,11 @@ internal static class AllySync
 			UnitObject component = gameObject2.GetComponent<UnitObject>();
 			if (component == null)
 			{
+				UnitObject[] childUnits = gameObject2.GetComponentsInChildren<UnitObject>(includeInactive: true);
+				for (int i = 0; i < childUnits.Length; i++)
+				{
+					PuppetUnits.Remove(childUnits[i]);
+				}
 				VisualSync.StopObjectAudioLoops(gameObject2);
 				ObjectPool.Recycle(gameObject2);
 				return;
@@ -281,8 +365,17 @@ internal static class AllySync
 			PuppetUnits.Add(component);
 			component.StopAllCoroutines();
 			component.UsePathing = false;
+			EnemySync.DisablePuppetDamageColliders(component);
+			Health.Team origTeam = Health.Team.PlayerTeam;
+			bool origTeamSaved = false;
 			if (component.health != null)
 			{
+				origTeam = (prefabHealth != null) ? prefabHealth.team : component.health.team;
+				origTeamSaved = true;
+				if (component.health.team != Health.Team.PlayerTeam)
+				{
+					Health.AddToTeam(component.health, Health.Team.PlayerTeam);
+				}
 				component.health.invincible = true;
 				component.health.untouchable = true;
 			}
@@ -296,7 +389,12 @@ internal static class AllySync
 				RoomEpoch = activeEpoch,
 				Unit = component,
 				Spine = component.GetComponentInChildren<SkeletonAnimation>(includeInactive: true),
-				Smoother = smoother
+				Smoother = smoother,
+				OriginalTeam = origTeam,
+				OriginalTeamSaved = origTeamSaved,
+				OriginalUsePathing = origUsePathing,
+				OriginalInvincible = origInvincible,
+				OriginalUntouchable = origUntouchable
 			};
 			MpLog.Info("mirrored " + MpSession.PeerName + "'s ally '" + text + "'");
 		}
@@ -379,7 +477,9 @@ internal static class AllySync
 			PuppetUnits.Remove(value.Unit);
 			VisualSync.StopObjectAudioLoops(value.Unit.gameObject);
 			VisualSync.UnmarkMirrored(value.Unit.gameObject);
-			if (value.Unit.gameObject.activeInHierarchy)
+			bool active = value.Unit.gameObject.activeInHierarchy;
+			RestorePuppetState(value, forActiveRecycle: active);
+			if (active)
 			{
 				ObjectPool.Recycle(value.Unit.gameObject);
 			}

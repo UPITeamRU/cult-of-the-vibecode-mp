@@ -40,7 +40,7 @@ internal static class EnemyPuppetRoutinePatches
 	[HarmonyPrefix]
 	private static bool PuppetsDoNotAct(UnitObject __instance, ref IEnumerator __result)
 	{
-		if (HealthSync.Bypass || !EnemySync.IsPuppet(__instance))
+		if (HealthSync.Bypass || (!EnemySync.IsPuppet(__instance) && !AllySync.IsPuppet(__instance)))
 		{
 			return true;
 		}
