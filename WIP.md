@@ -14,7 +14,6 @@
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
 | `fix/offering-fishing-position` | Codex | P-P1-05, P-P1-06, P-P1-07, P-P1-08 | InteractSync, FishingCatchSync, PlayerSync/Puppet, Interaction_DLCShrine, Protocol, тесты и песочница | 2027-01-02 | Отчёт игроков на 0.2.1 |
-| `fix/visual-mirror-pool` | Antigravity (Gemini) | C-P0-01 | VisualSync, VisualPatches, MirroredEffectPatches, Core/MirroredEffectScope, тесты | 2027-01-02 | Без изменения Protocol.Version (51) |
 
 ## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
 
@@ -79,7 +78,7 @@
 
 ### 4. Боёвка, враги, боссы, союзники, FX, HP/ревайв, награды (`C-*`)
 
-- [~] `C-P0-01` [P0] Глобальное 0.5s окно `VisualSync._mirroringUntil` отравляет реальные снаряды, заклинания и пул Хоста
+- [x] `C-P0-01` [P0] Глобальное 0.5s окно `VisualSync._mirroringUntil` отравляет реальные снаряды, заклинания и пул Хоста *(ветка `fix/visual-mirror-pool`, `fb60fb6`)*
 - [ ] `C-P0-02` [P0] Зеркальные проклятия (`Spell_Teleport`, `BarrierAbility`, `BlastPush`, `Vortex`, `Fireball`/`Tentacle`/`ProjectileAOE`) пробивают изоляцию
 - [x] `C-P0-03` [P0] (`fix/explosion-pool-sync`) Пулы `Explosion` / `LightningRingExplosion` навсегда отравлены в `VisualSync.Mirrored` на Госте
 - [x] `C-P0-04` [P0] Бесконечный loop спавна и загрязнение `Health.team2` в `AllySync.OnSpawn` *(ветка `fix/enemy-ally-puppets`, `de8b6c2`)*
@@ -153,6 +152,15 @@
 > - **Изменения протокола:** нет / повышен `Protocol.Version` до N (что поменялось в wire).
 > - **Проверка:** какие команды/тесты/сценарии прогнаны и их результат.
 > ```
+
+### 2027-01-02 — `fix/visual-mirror-pool` (`fb60fb6`) — Antigravity (Gemini)
+- **Закрытые ID:** `C-P0-01`.
+- **Что изменено:**
+  - `MirroredEffectPool.cs` (`COTL_MP_Steam.Core`): добавлен реэнтерабельный call-stack scope (`EnterMirrorScope`/`ExitMirrorScope`) вместо глобального 0.5s окна и одноразовый снимок исходных флагов пула `ProjectilePoolSnapshot` (`IsProjectilesParent`, `Explosive`, `canParry`, `CanKnockBack`, `homeInOnTarget`, `temporaryHomeInOnTarget`, `angleNoiseAmplitude`) на время аренды.
+  - `MirroredEffectLease.cs`, `VisualSync.cs`, `MirroredEffectPatches.cs`: удалён `VisualSync._mirroringUntil`; синхронные спавны проклятий и гостевых клонов снарядов помечаются внутри `EnterMirrorScope()`, отложенные эффекты (включая `Spell_Fireball_Swarm`) определяются по удалённому владельцу (`IsRemoteOwnedEffect` + перехваты `Projectile.Start` и `SetOwner` для `Projectile`/`Tentacle`/`MortarBomb`/`MegaSlash`/`BlastPush`/`BarrierAbility`). При `ProjectileDisabled`, `OnDisable`/`OnDestroy` (через `MirroredEffectLease`), `OnProjectileGone`, повторной активации и `OnStopped` зеркальная метка снимается и флаги `Projectile` восстанавливаются **и на Хосте, и на Госте**; `HostProjectileTick` дополнительно пропускает `Mirrored`.
+  - `MirroredEffectPoolTests.cs`: добавлены xUnit-тесты на отсутствие утечки за пределы scope и 100 циклов переиспользования пула с восстановлением флагов.
+- **Изменения протокола:** нет (`Protocol.Version` остаётся 51).
+- **Проверка:** `.\tools\deploy_mod.ps1 -Build` (Release) — 0 ошибок, 0 предупреждений; xUnit `103/103`; `verify_patches.ps1` — `422/422` статических Harmony-патчей (0 проблем) + статическая проверка `14/14` динамических целей `MirroredEffectPatches` по `Assembly-CSharp.dll`. В живой игре не запускалось.
 
 ### 2027-01-02 — `fix/enemy-ally-puppets` (`de8b6c2`) — Antigravity (Gemini)
 - **Закрытые ID:** `C-P0-04`, `C-P0-05`, `C-P1-02`, `C-P1-03`.
