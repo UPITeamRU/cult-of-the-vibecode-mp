@@ -13,7 +13,7 @@
 
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
-| `fix/editor-transfer` | Codex (flipflapov) | `S-P1-04` | EditorSync.cs, Core/Sync/EditorTransfers.cs, EditorTransfersTests.cs | 2027-01-02 | Сборка данных по отправителям, очистка и лимиты |
+| *(свободно)* | — | — | — | — | — |
 
 ## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
 
@@ -110,7 +110,7 @@
 - [ ] `S-P1-01` [P1] `DlcOwnershipPatches.MirrorHostOwnership` отбрасывает `appId` и выдаёт все 29 DLC
 - [ ] `S-P1-02` [P1] Частичные сбросы в `SaveHandoff.Reset()` и `SaveHandoff.Apply()`
 - [ ] `S-P1-03` [P1] `KnucklebonesSync`: глобальный перехват `BoolUtilities.RandomBool()`, 60s мёртвые циклы, нет эпохи/фичи
-- [~] `S-P1-04` [P1] Переполнение `int` в чанках `SaveHandoff`/`EditorSync`, утечка blob-ов и накопление `ExpectedFiles`
+- [ ] `S-P1-04` [P1] Проверить очистку `ExpectedFiles` при обрыве и повторной отправке файлов редактора. Сборка блоков вынесена в [#11](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/issues/11). В `SaveHandoff` уже проверяются порядок и остаток буфера.
 - [ ] `S-P1-05` [P1] `ApiParity.OnTable` падает без `'_'` и `SaveRemap.WalkDictionary` молча теряет коллизии
 - [ ] `S-P1-06` [P1] `tools/verify_patches.ps1` пропускает 8 динамических `TargetMethod(s)` классов и не ловит конфликты/приоритеты
 - [ ] `S-P1-07` [P1] `tests/COTL_MP_Steam.Tests` покрывает только `COTL_MP_Steam.Core`
@@ -139,6 +139,15 @@
 
 - [x] `R-025` Авторство Swarm
 
+### Приоритетные задачи в GitHub Issues
+
+- [#6 Зависание управления после диалогов и вступления босса](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/issues/6) — D-P0-01, D-P0-02, D-P0-03, D-P0-06
+- [#7 Проверить нокаут хоста и воскрешение каждого гостя в группе](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/issues/7) — C-P0-06
+- [#8 Награды и подиумы во втором походе без перезапуска сессии](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/issues/8) — C-P0-07, C-P1-10
+- [#9 Исключить повторное применение зеркальных проклятий](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/issues/9) — C-P0-02
+- [#10 Покупка гостя у Gofernon проходит мимо сетевого обработчика](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/issues/10) — N-P0-02
+- [#11 Разделить одновременные передачи редактора по отправителям и освобождать незавершённые данные](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/issues/11) — S-P1-04
+
 ## Новые найденные проблемы
 
 - [x] `P-P1-05` [P1] Сбор подношений в сетевой игре *(ветка `fix/offering-fishing-position`, `1cbe412`)*
@@ -159,6 +168,12 @@
 > - **Изменения протокола:** нет / повышен `Protocol.Version` до N (что поменялось в wire).
 > - **Проверка:** какие команды/тесты/сценарии прогнаны и их результат.
 > ```
+
+### 2027-01-02 — `fix/editor-transfer` — Codex (flipflapov)
+- **Прогресс** — [PR #12](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/pull/12), часть S-P1-04, [#11](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/issues/11). Осталось проверить ExpectedFiles при отмене и повторной отправке.
+- **Что изменено** — EditorTransfers.cs, EditorSync.cs и EditorTransfersTests.cs. Сборка по соединению и номеру, проверка непрерывности, очистка при отключении и после 60 секунд без прогресса.
+- **Изменения протокола** — нет, 52. Отправитель уже использует последовательные фрагменты в одной надёжной очереди.
+- **Проверка** — Release, 130/130 xUnit, 442 статические привязки Harmony, flight_diff 13/13 и udp_chaos_proxy 2/2. CultTweaker в игре не запускался.
 
 ### 2027-01-02 — `docs/ratix-attribution` — flipflapov
 - **Закрытые ID** — R-025.
