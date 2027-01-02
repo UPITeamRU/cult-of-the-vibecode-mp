@@ -13,22 +13,21 @@
 
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
-| `fix/scene-room-sync` | Codex | `M-P0-01`…`05`, `M-P1-02`…`05`, `S-P0-01`, `S-P2-04`, `P-P1-03`, `P-P1-04` | SceneSync, SaveHandoff, DungeonSync, BaseRoomSync, PlayerSync, PlayerPuppet, Slots, FlightRecorder, CoopPatches, MpSession, LocalUdpTransport, ContentSync, tools/run_dual_sandbox, Core, патчи и тесты | 2027-01-02 | Переходы, завершение сессии и тест нескольких гостей, протокол 51 |
 
 ## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
 
 ### 1. Движение, переходы, OOB, камера, транспорт (`M-*`)
 
-- [~] `M-P0-01` [P0] Перестановка между `SceneChange` (Lane 1 bulk) и игровыми переходами/эпохами (Lane 0) *(дедуп. с `S-P0-02`)*
-- [~] `M-P0-02` [P0] Удалённая кукла триггерит `RoomLockController.OnTriggerExit2D`, телепортируя локального игрока и захлопывая двери
-- [~] `M-P0-03` [P0] Вечный deadlock `Transitioning`, преждевременный `remote.EndGoToAndStop()` и разрушение коллбэков в `DungeonSync`
-- [~] `M-P0-04` [P0] `BaseRoomSync.OnBaseRoom` поднимает `MpSession.RoomEpoch` до буферизации и оставляет Гостя на чужой эпохе
-- [~] `M-P0-05` [P0] Ошибочные AABB-границы комнат и origin-raycast `PointWithinIsland`
+- [x] `M-P0-01` [P0] Перестановка между `SceneChange` (Lane 1 bulk) и игровыми переходами/эпохами (Lane 0) *(дедуп. с `S-P0-02`)* *(ветка `fix/scene-room-sync`)*
+- [x] `M-P0-02` [P0] Удалённая кукла триггерит `RoomLockController.OnTriggerExit2D`, телепортируя локального игрока и захлопывая двери *(ветка `fix/scene-room-sync`)*
+- [x] `M-P0-03` [P0] Вечный deadlock `Transitioning`, преждевременный `remote.EndGoToAndStop()` и разрушение коллбэков в `DungeonSync` *(ветка `fix/scene-room-sync`)*
+- [x] `M-P0-04` [P0] `BaseRoomSync.OnBaseRoom` поднимает `MpSession.RoomEpoch` до буферизации и оставляет Гостя на чужой эпохе *(ветка `fix/scene-room-sync`)*
+- [x] `M-P0-05` [P0] Ошибочные AABB-границы комнат и origin-raycast `PointWithinIsland` *(ветка `fix/scene-room-sync`)*
 - [ ] `M-P1-01` [P1] Перегенерация этажа (`BiomeGenerator.Regenerate` / `SetRoom`) не повышает `RoomEpoch`
-- [~] `M-P1-02` [P1] Тряска физики/скорости/анимаций `PlayerPuppet` и выбросы `SnapshotSmoother`
-- [~] `M-P1-03` [P1] `InferEntryDirection` и игнорируемый `HostSpawn` ломают телепорт-спавны (Boss/Respawn/BaseDoor)
-- [~] `M-P1-04` [P1] `FirstEntryWalk` досрочно запускает `GoToCallback` Ламба на Госте
-- [~] `M-P1-05` [P1] `SceneSync.OnSceneRequest` игнорирует `clientEpoch`; `BaseRoomSync.OnBaseRoomRequest` срывает диалоги/переноску тел
+- [x] `M-P1-02` [P1] Тряска физики/скорости/анимаций `PlayerPuppet` и выбросы `SnapshotSmoother` *(ветка `fix/scene-room-sync`)*
+- [x] `M-P1-03` [P1] `InferEntryDirection` и игнорируемый `HostSpawn` ломают телепорт-спавны (Boss/Respawn/BaseDoor) *(ветка `fix/scene-room-sync`)*
+- [x] `M-P1-04` [P1] `FirstEntryWalk` досрочно запускает `GoToCallback` Ламба на Госте *(ветка `fix/scene-room-sync`)*
+- [x] `M-P1-05` [P1] `SceneSync.OnSceneRequest` игнорирует `clientEpoch`; `BaseRoomSync.OnBaseRoomRequest` срывает диалоги/переноску тел *(ветка `fix/scene-room-sync`)*
 - [ ] `M-P1-06` [P1] Угон `PlayerGoTo`, устаревший `ReleaseWalk`, `CameraHudPatches`, `Unstick` и `TimeScaleSync`
 - [ ] `M-P2-01` [P2] `MapSync` без эпох, портит `BiomeGenerator.Instance.Seed` и сбрасывает куклу
 - [ ] `M-P2-02` [P2] `DungeonSync.OnRoomRequest` отбрасывает двери `DungeonFirstRoom` и `Exit`
@@ -105,7 +104,7 @@
 
 ### 5. Сессия, SaveHandoff, wire, Harmony, тесты (`S-*`)
 
-- [~] `S-P0-01` [P0] `MpSession.Stop()` вызывает `OnStopped` при живых флагах сессии и без `try/catch` по подписчикам
+- [x] `S-P0-01` [P0] `MpSession.Stop()` вызывает `OnStopped` при живых флагах сессии и без `try/catch` по подписчикам *(ветка `fix/scene-room-sync`)*
 - [-] `S-P0-02` [P0] *(дубль `M-P0-01`)* Двухполосная гонка `ModSaves` и `SceneChange(withSave=false)` vs `SaveBegin..SaveEnd` — отслеживать через `M-P0-01`
 - [ ] `S-P1-01` [P1] `DlcOwnershipPatches.MirrorHostOwnership` отбрасывает `appId` и выдаёт все 29 DLC
 - [ ] `S-P1-02` [P1] Частичные сбросы в `SaveHandoff.Reset()` и `SaveHandoff.Apply()`
@@ -117,7 +116,7 @@
 - [ ] `S-P2-01` [P2] `LocalUdpTransport.Close` сбрасывает полосы раньше отправки `Bye`
 - [ ] `S-P2-02` [P2] `SavePatches` не блокирует `SaveMetaData` и `MakeBaseGameBackUpSave`
 - [ ] `S-P2-03` [P2] `Diagnostics._nextReport` не сбрасывается в `OnStopped`
-- [~] `S-P2-04` [P2] `FlightRecorder.TryComputeBounds` использует AABB `CompositeCollider2D.bounds`
+- [x] `S-P2-04` [P2] `FlightRecorder.TryComputeBounds` использует AABB `CompositeCollider2D.bounds` *(ветка `fix/scene-room-sync`)*
 - [ ] `S-P2-05` [P2] `ModParity.Diff` бросает `ArgumentException` на дубликатах GUID плагинов
 - [ ] `S-P2-06` [P2] `Rejoiner` запускает Steam-поллинг `FriendLobbies.FindLobby` даже в `LocalUdpTransport`
 - [ ] `S-P2-07` [P2] Мелочи lifecycle и стиля: `PingSync`, `ModdedSaves`, `SessionEnd.cs:79`
@@ -130,11 +129,12 @@
 - [x] `P-P0-03` [P0] `Slots.EnsureRemoteSlot`/`ReleaseRemoteSlot` рассчитаны на одного удалённого игрока и вызывают `CoopManager.SpawnCoopPlayer(1, ...)` / `RemovePlayerFromMenu()` без учёта числа гостей
 - [x] `P-P1-01` [P1] `PlayerSync` и `PlayerPuppet` синхронизируют позицию/анимацию только одного `Slots.Remote` (один `_puppetOwner`, один снапшот-канал); для нескольких гостей нужен канал на каждого пира
 - [x] `P-P1-02` [P1] `FishingCatchSync` и патчи `Interaction_Fishing` проверяют только `Slots.Remote` (второй игрок), а при 3–4 игроках нужен любой удалённый игрок-гость
-- [~] `P-P1-03` [P1] При подключении следующего гостя ContentManifest и начальный SaveHandoff уходят всей группе. Локальная песочница поддерживает одного гостя и не проверяет ретрансляцию между гостями.
+- [x] `P-P1-03` [P1] При подключении следующего гостя ContentManifest и начальный SaveHandoff уходят всей группе. Локальная песочница поддерживает одного гостя и не проверяет ретрансляцию между гостями. *(ветка `fix/scene-room-sync`)*
 
 ## Новые найденные проблемы
 
-- [~] `P-P1-04` [P1] При трёх игроках `Interaction_DLCShrine.Update` выбрасывает `IndexOutOfRangeException` каждый кадр на хосте и у обоих гостей (S08).
+- [ ] `M-P1-07` [P1] В одном прогоне S08 после движения первого гостя хост у пентаграммы оставался в `CustomAnimation` более минуты после `warp-in-burst_end`. Координаты совпадали, второй гость ещё не подключался. Условия воспроизведения требуют уточнения.
+- [x] `P-P1-04` [P1] При трёх игроках `Interaction_DLCShrine.Update` выбрасывает `IndexOutOfRangeException` каждый кадр на хосте и у обоих гостей (S08). *(ветка `fix/scene-room-sync`)*
 
 ## Журнал изменений (Changelog)
 
@@ -147,6 +147,12 @@
 > - **Изменения протокола:** нет / повышен `Protocol.Version` до N (что поменялось в wire).
 > - **Проверка:** какие команды/тесты/сценарии прогнаны и их результат.
 > ```
+
+### 2027-01-02 — `fix/scene-room-sync` — Codex
+- **Закрытые ID:** `M-P0-01`, `M-P0-02`, `M-P0-03`, `M-P0-04`, `M-P0-05`, `M-P1-02`, `M-P1-03`, `M-P1-04`, `M-P1-05`, `S-P0-01`, `S-P2-04`, `P-P1-03`, `P-P1-04`.
+- **Что изменено:** объединены изменения `30fd06c` и `e2a43cf`. `SceneHandoff`, `SceneSync`, `SaveHandoff`, `ModdedSaves`, `NetReader` связывают переход с сохранением и откладывают команды до загрузки. `DungeonSync`, `BaseRoomSync`, `RoomTransitionStateMachine`, `NetTypes`, `WalkableRoom`, `DungeonPatches`, `PuppetWorldPatches` и `WalkOrderPatches` проверяют двери, точки появления и границы, сохраняют обработчики окончания движения. `PlayerSync`, `PlayerPuppet`, `PuppetPatches`, `SnapshotSmoother` и `Slots` разделяют движение и анимации по игрокам. `MpSession`, `RemotePeer`, `ContentSync` адресуют начальную загрузку новому гостю и изолируют очистку сессии. `CoopPatches` расширяет массив анимаций святилища. `LocalUdpTransport`, `FlightRecorder`, `flight_diff.py` и `run_dual_sandbox.ps1` позволяют подключить нескольких гостей и сверить их позиции по общим часам ПК. Добавлены `Protocol51Tests`, обновлены `README.md`, `Plugin.cs`, `AssemblyInfo.cs`.
+- **Изменения протокола:** `Protocol.Version` в `Protocol.cs` повышен с 50 до 51, версия мода 0.2.1. `SceneChange` передаётся по полосе 0 без `withSave`, `SaveBegin` содержит эпоху, `ModSaves` входит в поток сохранения по полосе 1. `RoomChange` передаёт признак телепорта и опциональную позицию хоста. Анимации и их ретрансляция содержат эпоху и номер снимка.
+- **Проверка:** `deploy_mod.ps1 -Build -Package` без предупреждений и ошибок, xUnit 95/95, Harmony 417/417, `flight_diff.py` 13/13, `udp_chaos_proxy.py` 2/2, `ExplosionPool` 100 циклов. В локальной песочнице пройдены S02 с `-Chaos`, S03 и S08 с хостом и двумя гостями. Каждый гость загрузил мир один раз и создал ровно одну копию другого гостя. В S08 проверены координаты всех троих с допуском 0,25 после движения. Отдельно проверено завершение сессии при выходе хоста. Реальные лобби Steam и четыре одновременных игрока не проверялись.
 
 ### 2027-01-02 — `fix/explosion-pool-sync` — Codex (funma)
 - **Закрытые ID** — C-P0-03.

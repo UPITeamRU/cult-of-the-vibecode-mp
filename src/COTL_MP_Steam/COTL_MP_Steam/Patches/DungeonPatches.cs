@@ -96,7 +96,7 @@ internal static class DungeonPatches
 	[HarmonyPatch(typeof(BiomeGenerator), "PlacePlayer")]
 	private static Exception AfterPlacePlayer(BiomeGenerator __instance, Exception __exception)
 	{
-		DungeonSync.AfterPlacePlayer(__instance);
+		DungeonSync.AfterPlacePlayer(__instance, __exception == null);
 		return __exception;
 	}
 

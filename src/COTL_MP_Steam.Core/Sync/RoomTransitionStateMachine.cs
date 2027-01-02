@@ -18,14 +18,23 @@ public readonly struct RoomChangeCommand
     public readonly EntryDirection EntryDirection;
     public readonly NetVec3 HostSpawn;
     public readonly NetVec3 GuestSpawn;
+    public readonly RoomCoord Previous;
+    public readonly bool Teleport;
+    public readonly bool HasHostSpawn;
 
     public RoomChangeCommand(
         uint epoch,
         RoomCoord target,
         EntryDirection entryDirection,
         NetVec3 hostSpawn,
-        NetVec3 guestSpawn)
+        NetVec3 guestSpawn,
+        RoomCoord previous = default,
+        bool teleport = false,
+        bool hasHostSpawn = false)
     {
+        Previous = previous;
+        Teleport = teleport;
+        HasHostSpawn = hasHostSpawn;
         Epoch = epoch;
         Target = target;
         EntryDirection = entryDirection;
@@ -279,6 +288,32 @@ public sealed class RoomTransitionStateMachine
         return false;
     }
 
+    /// <summary>Only the outstanding placement can time out. A late watchdog cannot cancel its successor.</summary>
+    public bool CancelGuestPlacement(uint epoch, out RoomChangeCommand? next)
+    {
+        next = null;
+        if (Phase == RoomTransitionPhase.Idle || PendingEpoch != epoch)
+            return false;
+
+        next = CoalescedCommand;
+        CoalescedCommand = null;
+        ActiveCommand = next;
+        PendingEpoch = next?.Epoch ?? 0;
+        Phase = next.HasValue ? RoomTransitionPhase.Transitioning : RoomTransitionPhase.Idle;
+        if (next.HasValue) AppliedTransitionCount++;
+        return true;
+    }
+
+    public static EntryDirection InferEntryDirection(int prevX, int prevY, int curX, int curY)
+    {
+        // Boss and respawn coordinates are sentinels, sometimes near int.MinValue.
+        long dx = (long)curX - prevX;
+        long dy = (long)curY - prevY;
+        if (System.Math.Abs(dy) >= System.Math.Abs(dx))
+            return dy < 0 ? EntryDirection.North : EntryDirection.South;
+        return dx < 0 ? EntryDirection.East : EntryDirection.West;
+    }
+
     public bool ShouldAcceptSnapshot(uint snapshotEpoch)
     {
         if (SyncMutants.DisableSnapshotSeqAndEpoch)
@@ -298,7 +333,7 @@ public sealed class RoomTransitionStateMachine
 
     /// <summary>
     /// Resolves a Base/Church/DoorRoom EnterBuilding transition on Guest:
-    /// 1) Nearest candidate matching Destination within matchRadius (default 6u).
+    /// 1) Nearest active candidate matching Destination within matchRadius (default 6u).
     /// 2) Fallback (when enabled): nearest active, then nearest inactive candidate matching Destination at any distance.
     /// 3) Final fallback (when enabled and allowManagerFallback): direct BiomeBaseManager location activation.
     /// </summary>
@@ -328,7 +363,7 @@ public sealed class RoomTransitionStateMachine
                     continue;
 
                 float dSq = NetVec3.SqrDistance(c.Position, hostDoorPos);
-                if (dSq < bestExactSq)
+                if (c.Active && dSq < bestExactSq)
                 {
                     bestExactSq = dSq;
                     bestExactIdx = c.Index;

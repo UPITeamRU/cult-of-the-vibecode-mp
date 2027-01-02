@@ -3,6 +3,7 @@ using COTL_MP_Steam.Core.Math;
 using COTL_MP_Steam.Core.Sync;
 using COTL_MP_Steam.Session;
 using MMBiomeGeneration;
+using MMTools;
 using UnityEngine;
 
 namespace COTL_MP_Steam.Sync;
@@ -142,10 +143,9 @@ internal static class Slots
 		{
 			return false;
 		}
-		PlayerFarming remote = Remote;
-		if (remote != null)
+		foreach (PlayerFarming remote in PlayerFarming.players)
 		{
-			return obj == remote.CameraBone || obj == remote.gameObject || obj.transform.IsChildOf(remote.transform);
+			if (remote != null && remote.CameraBone == obj) return IsRemote(remote);
 		}
 		PlayerFarming pf = obj.GetComponentInParent<PlayerFarming>(includeInactive: true);
 		return pf != null && IsRemote(pf);
@@ -162,7 +162,6 @@ internal static class Slots
 			return;
 		}
 		PlayerFarming local = Local;
-		PlayerFarming remote = Remote;
 		if (local == null)
 		{
 			return;
@@ -188,9 +187,7 @@ internal static class Slots
 				hasLocal = true;
 				continue;
 			}
-			bool isRem = (remote != null && (go == remote.CameraBone || go == remote.gameObject || go.transform.IsChildOf(remote.transform)))
-				|| (remote == null && IsRemoteGameObject(go));
-			if (isRem)
+			if (IsRemoteGameObject(go))
 			{
 				cam.targets.RemoveAt(i);
 				removedAny = true;
@@ -214,73 +211,11 @@ internal static class Slots
 			pos = Vector3.zero;
 		}
 
-		// 1. Dungeon island collider + RoomBounds2D check
-		if (GameManager.IsDungeon(PlayerFarming.Location) && BiomeGenerator.Instance != null)
-		{
-			Vector3 candidate = pos;
-			RoomBounds2D roomBounds = DungeonSync.GetActiveRoomBounds();
-			if (roomBounds != null && roomBounds.IsValid)
-			{
-				NetVec3 nv = new NetVec3(candidate.x, candidate.y, candidate.z);
-				if (!roomBounds.Contains(nv, inset))
-				{
-					NetVec3 c = roomBounds.ClampInside(nv, inset);
-					candidate = new Vector3(c.X, c.Y, candidate.z);
-					clamped = true;
-				}
-			}
-
-			try
-			{
-				if (!BiomeGenerator.PointWithinIsland(candidate, out Vector3 closest, checkForObstacles: false))
-				{
-					Vector3 inward = closest.sqrMagnitude > 1e-4f ? -closest.normalized * Mathf.Max(0.5f, inset) : Vector3.zero;
-					Vector3 adjusted = new Vector3(closest.x + inward.x, closest.y + inward.y, candidate.z);
-					if (BiomeGenerator.PointWithinIsland(adjusted, out Vector3 closest2, checkForObstacles: false))
-					{
-						candidate = adjusted;
-					}
-					else
-					{
-						candidate = new Vector3(closest2.x * 0.85f, closest2.y * 0.85f, candidate.z);
-					}
-					clamped = true;
-				}
-			}
-			catch
-			{
-			}
-			return candidate;
-		}
-
-		// 2. Base ground validation collider
-		if (PlayerFarming.Location == FollowerLocation.Base && BiomeBaseManager.Instance != null && BiomeBaseManager.Instance.GroundValidationCollider != null)
-		{
-			try
-			{
-				Vector2 p2 = new Vector2(pos.x, pos.y);
-				if (!BiomeBaseManager.Instance.IsPointValid(p2))
-				{
-					Vector2 closest = BiomeBaseManager.Instance.GetClosestValidPoint(p2);
-					Vector2 toCenter = -closest;
-					if (toCenter.sqrMagnitude > 1e-4f)
-					{
-						Vector2 nudged = closest + toCenter.normalized * 0.35f;
-						if (BiomeBaseManager.Instance.IsPointValid(nudged))
-						{
-							closest = nudged;
-						}
-					}
-					clamped = true;
-					return new Vector3(closest.x, closest.y, pos.z);
-				}
-			}
-			catch
-			{
-			}
-		}
-
-		return pos;
+		RoomBounds2D bounds = WalkableRoom.Current();
+		if (bounds == null || !bounds.IsValid) return pos;
+		NetVec3 safe = bounds.ClampInside(new NetVec3(pos.x, pos.y, pos.z), inset);
+		clamped |= safe.X != pos.x || safe.Y != pos.y;
+		return new Vector3(safe.X, safe.Y, pos.z);
 	}
 
 	public static void EnsureRemoteSlot()
@@ -294,6 +229,13 @@ internal static class Slots
 		CoopManager.CoopActive = true;
 		if (MpSession.IsClient)
 		{
+			// SpawnCoopPlayer starts WaitTillPlayersRady. Wait here instead, so that
+			// another tick cannot enqueue a duplicate spawn while a cutscene blocks it.
+			PlayerFarming main = PlayerFarming.Instance;
+			if (PlayerFarming.playersCount < 2 || main.state == null || main.GoToAndStopping ||
+				main.state.CURRENT_STATE == StateMachine.State.InActive || LetterBox.IsPlaying ||
+				MMConversation.isPlaying || MMTransition.IsPlaying) return;
+
 			// A client keeps the host's lamb as its puppet (index 0); its own goat is spawned by the game
 			// (LocationManager.PlacePlayer) once CoopActive is set, in slot 1.
 			// Extra guests of the same party get local puppets at indices 2..3.
@@ -348,6 +290,12 @@ internal static class Slots
 		try
 		{
 			CoopManager.Instance.temporaryDisableRemoval = false;
+			// Vanilla's menu path only removes the first goat.
+			for (int i = PlayerFarming.players.Count - 1; i >= 2; i--)
+			{
+				PlayerFarming extra = PlayerFarming.players[i];
+				if (extra != null) CoopManager.Instance.RemoveCoopPlayer(extra, instant: true, withDelay: false);
+			}
 			CoopManager.RemovePlayerFromMenu();
 			MpLog.Info("removed the remote player");
 		}

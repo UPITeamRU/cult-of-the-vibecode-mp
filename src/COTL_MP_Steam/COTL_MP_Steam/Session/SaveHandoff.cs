@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using COTL_MP_Steam.Api;
 using COTL_MP_Steam.Net;
 using COTL_MP_Steam.Patches;
@@ -18,29 +19,27 @@ internal static class SaveHandoff
 
 	private const int MaxPendingBytes = 786432;
 
-	private static byte[] _outgoing;
+	internal sealed class World
+	{
+		internal uint Epoch;
+		internal string Scene;
+		internal bool Resync;
+		internal byte[] Payload;
+		internal byte[] Meta;
+		internal NetReader Mods;
+		internal Action<NetWriter> WriteMods;
+		internal readonly List<RemotePeer> Recipients = new();
+	}
 
-	private static byte[] _outgoingMeta;
-
+	private static World _outgoing;
+	private static readonly Queue<World> Joins = new();
+	private static World _queued;
+	private static World _incoming;
+	private static int _session;
 	private static int _sentBytes;
-
 	private static int _chunksSent;
-
-	private static string _outgoingScene;
-
-	private static byte[] _incoming;
-
 	private static int _receivedBytes;
-
-	private static string _incomingScene;
-
-	private static bool _outgoingResync;
-
-	private static bool _incomingResync;
-
-	private static byte[] _pendingResyncPayload;
-
-	private static byte[] _pendingResyncMeta;
+	private static int _chunksReceived;
 
 	public static bool Sending => _outgoing != null;
 
@@ -65,65 +64,82 @@ internal static class SaveHandoff
 
 	private static void Reset()
 	{
-		_outgoing = null;
-		_outgoingMeta = null;
-		_incoming = null;
-		_pendingResyncPayload = null;
-		_pendingResyncMeta = null;
+		_session++;
+		_outgoing = _queued = _incoming = null;
+		Joins.Clear();
+		_sentBytes = _chunksSent = _receivedBytes = _chunksReceived = 0;
 		Progress = 0f;
 		IncomingBytes = 0L;
 	}
 
-	internal static bool ApplyPendingResync()
+	internal static bool ApplyResync(World world)
 	{
-		byte[] payload = _pendingResyncPayload;
-		byte[] meta = _pendingResyncMeta;
-		_pendingResyncPayload = null;
-		_pendingResyncMeta = null;
-		if (payload == null)
-		{
-			return false;
-		}
-		if (!Apply(payload, meta))
-		{
-			MpSession.Stop("the host's refreshed save could not be read", hostGone: true);
-			return false;
-		}
-		return true;
+		if (!MpSession.IsClient) return false;
+		if (TryApply(world)) return true;
+		MpSession.Stop("the host's refreshed save could not be read", hostGone: true);
+		return false;
 	}
 
-	public static void BeginSend(string sceneName, bool resync = false)
+	public static void BeginSend(string sceneName, bool resync = false, RemotePeer recipient = null)
 	{
-		if (MpSession.IsHost && MpSession.Connected && !Sending)
+		if (!MpSession.IsHost || !MpSession.Connected) return;
+		World world;
+		try
 		{
-			_outgoingResync = resync;
-			try
+			world = new World
 			{
-				_outgoing = MessagePackSerializer.Serialize(DataManager.Instance, MPSerialization.options);
-				_outgoingMeta = MessagePackSerializer.Serialize(DataManager.Instance.MetaData, MPSerialization.options);
-			}
-			catch (Exception ex)
-			{
-				MpLog.Error("could not serialise the save: " + ex);
-				MpSession.Stop("save could not be serialised");
-				return;
-			}
-			_sentBytes = 0;
-			_chunksSent = 0;
-			_outgoingScene = sceneName;
-			ModdedSaves.Send();
-			int total = _outgoing.Length;
-			bool isResync = resync;
-			MpSession.Send(MsgId.SaveBegin, (NetWriter w) =>
-			{
-				w.WriteInt(total);
-				w.WriteString(sceneName);
-				w.WriteBool(isResync);
-			}, reliable: true, bulk: true);
-			MpLog.Info($"sending the save: {total} bytes to {MpSession.PeerName}");
-			// Push initial chunks immediately before Host starts unloading the current scene.
-			PumpSend();
+				Epoch = MpSession.RoomEpoch,
+				Scene = sceneName,
+				Resync = resync,
+				Payload = MessagePackSerializer.Serialize(DataManager.Instance, MPSerialization.options),
+				Meta = MessagePackSerializer.Serialize(DataManager.Instance.MetaData, MPSerialization.options),
+				WriteMods = ModdedSaves.Capture()
+			};
 		}
+		catch (Exception ex)
+		{
+			MpLog.Error("could not serialise the save: " + ex);
+			MpSession.Stop("save could not be serialised");
+			return;
+		}
+
+		// Freeze recipients at SaveBegin. A later join must never see another guest's
+		// initial load or receive the tail of an already active bulk stream.
+		if (recipient != null) world.Recipients.Add(recipient);
+		else foreach (RemotePeer peer in MpSession.Peers)
+			if (peer.Joined) world.Recipients.Add(peer);
+
+		if (Sending)
+		{
+			if (resync) _queued = world;
+			else Joins.Enqueue(world);
+			return;
+		}
+		StartSend(world);
+		PumpSend();
+	}
+
+	private static void Send(MsgId id, Action<NetWriter> write)
+	{
+		foreach (RemotePeer peer in _outgoing.Recipients)
+			if (MpSession.FindPeer(peer.SteamId) == peer)
+				MpSession.SendTo(peer, id, write, reliable: true, bulk: true);
+	}
+
+	private static void StartSend(World world)
+	{
+		_outgoing = world;
+		_sentBytes = _chunksSent = 0;
+		Send(MsgId.SaveBegin, w =>
+		{
+			w.WriteInt(world.Payload.Length);
+			w.WriteString(world.Scene);
+			w.WriteBool(world.Resync);
+			w.WriteUInt(world.Epoch);
+		});
+		Send(MsgId.ModSaves, world.WriteMods);
+		world.WriteMods = null;
+		MpLog.Info($"sending the save: {world.Payload.Length} bytes to {MpSession.PeerName} (epoch {world.Epoch})");
 	}
 
 	private static void PumpSend()
@@ -133,35 +149,40 @@ internal static class SaveHandoff
 			return;
 		}
 		int num = 4;
-		while (num-- > 0 && _sentBytes < _outgoing.Length)
+		while (num-- > 0 && _sentBytes < _outgoing.Payload.Length)
 		{
-			if (MpSession.PendingReliableBytes() > 786432)
+			if (MpSession.PendingReliableBytes() > MaxPendingBytes)
 			{
 				return;
 			}
 			int offset = _sentBytes;
-			int count = Math.Min(196608, _outgoing.Length - offset);
+			int count = Math.Min(ChunkBytes, _outgoing.Payload.Length - offset);
 			int index = _chunksSent;
-			MpSession.Send(MsgId.SaveChunk, (NetWriter w) =>
+			Send(MsgId.SaveChunk, (NetWriter w) =>
 			{
 				w.WriteInt(index);
 				w.WriteInt(offset);
-				w.WriteBytes(_outgoing, offset, count);
-			}, reliable: true, bulk: true);
+				w.WriteBytes(_outgoing.Payload, offset, count);
+			});
 			_sentBytes += count;
 			_chunksSent++;
-			Progress = (float)_sentBytes / (float)_outgoing.Length;
+			Progress = (float)_sentBytes / (float)_outgoing.Payload.Length;
 		}
-		if (_sentBytes >= _outgoing.Length)
+		if (_sentBytes >= _outgoing.Payload.Length)
 		{
-			byte[] meta = _outgoingMeta;
-			MpSession.Send(MsgId.SaveEnd, (NetWriter w) =>
+			byte[] meta = _outgoing.Meta;
+			Send(MsgId.SaveEnd, (NetWriter w) =>
 			{
 				w.WriteBytes(meta, 0, meta.Length);
-			}, reliable: true, bulk: true);
+			});
 			MpLog.Info($"save sent in {_chunksSent} chunks");
 			_outgoing = null;
-			_outgoingMeta = null;
+			if (Joins.Count > 0) StartSend(Joins.Dequeue());
+			else if (_queued != null)
+			{
+				StartSend(_queued);
+				_queued = null;
+			}
 		}
 	}
 
@@ -170,37 +191,50 @@ internal static class SaveHandoff
 		if (MpSession.IsClient)
 		{
 			int num = reader.ReadInt();
-			_incomingScene = reader.ReadString();
-			_incomingResync = reader.ReadBool();
+			string scene = reader.ReadString();
+			bool resync = reader.ReadBool();
+			uint epoch = reader.ReadUInt();
+			if (Receiving || epoch == 0)
+			{
+				MpSession.Stop("invalid save stream");
+				return;
+			}
 			if (num <= 0 || num > 268435456)
 			{
 				MpSession.Stop("save size is not plausible: " + num);
 				return;
 			}
 			StructureSync.DiscardDeferred();
-			_incoming = new byte[num];
-			_receivedBytes = 0;
+			_incoming = new World { Scene = scene, Epoch = epoch, Resync = resync, Payload = new byte[num] };
+			_receivedBytes = _chunksReceived = 0;
 			Progress = 0f;
 			IncomingBytes = num;
 			MpSession.Say($"receiving the host's world ({num / 1024} KB)");
 		}
 	}
 
+	internal static void OnModSaves(NetReader reader)
+	{
+		if (MpSession.IsClient && Receiving)
+			_incoming.Mods = reader.CopyRemaining();
+	}
+
 	private static void OnSaveChunk(NetReader reader)
 	{
 		if (Receiving)
 		{
-			reader.ReadInt();
+			int index = reader.ReadInt();
 			int num = reader.ReadInt();
 			byte[] array = reader.ReadBytes();
-			if (num < 0 || num + array.Length > _incoming.Length)
+			if (index != _chunksReceived || num != _receivedBytes || array.Length == 0 || array.Length > _incoming.Payload.Length - num)
 			{
 				MpSession.Stop("save chunk out of range");
 				return;
 			}
-			Buffer.BlockCopy(array, 0, _incoming, num, array.Length);
+			Buffer.BlockCopy(array, 0, _incoming.Payload, num, array.Length);
+			_chunksReceived++;
 			_receivedBytes += array.Length;
-			Progress = (float)_receivedBytes / (float)_incoming.Length;
+			Progress = (float)_receivedBytes / (float)_incoming.Payload.Length;
 		}
 	}
 
@@ -211,49 +245,41 @@ internal static class SaveHandoff
 			return;
 		}
 		byte[] meta = reader.ReadBytes();
-		if (_receivedBytes != _incoming.Length)
+		if (_receivedBytes != _incoming.Payload.Length)
 		{
-			MpSession.Stop($"save incomplete: {_receivedBytes} of {_incoming.Length} bytes");
+			MpSession.Stop($"save incomplete: {_receivedBytes} of {_incoming.Payload.Length} bytes");
 			return;
 		}
-		byte[] incoming = _incoming;
-		string incomingScene = _incomingScene;
+		World world = _incoming;
+		world.Meta = meta;
 		_incoming = null;
-		if (_incomingResync)
+		if (world.Resync)
 		{
-			MpLog.Info($"refreshed save received ({incoming.Length} bytes)");
-			if (SceneSync.HasPending)
-			{
-				// Apply inside MMTransition.Play's black-fade callback so the visible old scene doesn't freeze first.
-				_pendingResyncPayload = incoming;
-				_pendingResyncMeta = meta;
-				SceneSync.RunPending();
-			}
-			else if (!Apply(incoming, meta))
-			{
-				MpSession.Stop("the host's refreshed save could not be read", hostGone: true);
-			}
+			MpLog.Info($"refreshed save received ({world.Payload.Length} bytes, epoch {world.Epoch})");
+			SceneSync.ReceiveWorld(world);
 		}
 		else
 		{
-			MpLog.Info($"save received ({incoming.Length} bytes); entering {incomingScene}");
+			MpLog.Info($"save received ({world.Payload.Length} bytes); entering {world.Scene}");
 			HandshakePanel.ShowLoading();
-			EnterHostWorld(incoming, meta, incomingScene);
+			EnterHostWorld(world);
 		}
 	}
 
-	private static void EnterHostWorld(byte[] payload, byte[] meta, string scene)
+	private static void EnterHostWorld(World world)
 	{
+		int session = _session;
 		MonoSingleton<UINavigatorNew>.Instance?.Clear();
 		AudioManager.Instance?.StopCurrentMusic();
 		CoopManager.CoopActive = true;
 		SceneSync.Replaying = true;
 		try
 		{
-			MMTransition.Play(MMTransition.TransitionType.ChangeRoomWaitToResume, MMTransition.Effect.BlackFade, scene, 3f, "", () =>
+			MMTransition.Play(MMTransition.TransitionType.ChangeRoomWaitToResume, MMTransition.Effect.BlackFade, world.Scene, 3f, "", () =>
 			{
+				if (session != _session || !MpSession.IsClient) return;
 				AudioManager.Instance?.StopCurrentMusic();
-				if (!Apply(payload, meta))
+				if (!TryApply(world))
 				{
 					MpSession.Stop("the host's save could not be read");
 				}
@@ -274,8 +300,20 @@ internal static class SaveHandoff
 		}
 	}
 
-	private static bool Apply(byte[] payload, byte[] meta)
+	private static bool TryApply(World world)
 	{
+		try { return Apply(world); }
+		catch (Exception ex)
+		{
+			MpLog.Error("could not install the host's world: " + ex);
+			return false;
+		}
+	}
+
+	private static bool Apply(World world)
+	{
+		byte[] payload = world.Payload;
+		byte[] meta = world.Meta;
 		DataManager dataManager;
 		try
 		{
@@ -352,6 +390,11 @@ internal static class SaveHandoff
 			DifficultyManager.ForceDifficulty(dataManager.MetaData.Difficulty);
 			dataManager.DisableSaving = true;
 			SaveAndLoad.Loaded = true;
+			if (world.Mods != null)
+			{
+				try { ModdedSaves.Apply(world.Mods); }
+				catch (Exception ex) { MpLog.Warn("invalid modded save data: " + ex.Message); }
+			}
 			SaveAndLoad.OnLoadComplete?.Invoke();
 			MpLog.Info("now visiting " + (string.IsNullOrWhiteSpace(dataManager.CultName) ? MpSession.PeerName + "'s cult" : dataManager.CultName));
 			try

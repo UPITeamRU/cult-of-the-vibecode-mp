@@ -89,3 +89,15 @@ internal static class CoopPatches
 		Slots.PruneRemoteCameraTargets();
 	}
 }
+
+// The shrine iterates every player in Update, but its vanilla animation cache has two entries.
+[HarmonyPatch(typeof(Interaction_DLCShrine), "Update")]
+internal static class ShrinePartyPatch
+{
+	[HarmonyPrefix]
+	private static void GrowAnimationCache(ref int[] ___playerAnimsSet)
+	{
+		if (MpSession.Active && PlayerFarming.playersCount > (___playerAnimsSet?.Length ?? 0))
+			System.Array.Resize(ref ___playerAnimsSet, PlayerFarming.playersCount);
+	}
+}

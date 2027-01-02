@@ -32,15 +32,15 @@ internal static class ContentSync
 
 	public static ContentReport LastReport { get; private set; }
 
-	public static event Action OnGuestReady;
+	public static event Action<RemotePeer> OnGuestReady;
 
 	public static void Register()
 	{
 		MpSession.Register(MsgId.ContentManifest, OnManifest);
 		MpSession.Register(MsgId.ContentRequest, OnRequest);
-		MpSession.Register(MsgId.ContentReady, (NetReader _) =>
+		MpSession.Register(MsgId.ContentReady, (RemotePeer peer, NetReader _) =>
 		{
-			OnGuestReady?.Invoke();
+			OnGuestReady?.Invoke(peer);
 		});
 		FileTransfer.OnFileReceived += OnFileReceived;
 		FileTransfer.OnAllReceived += OnAllReceived;
@@ -61,7 +61,7 @@ internal static class ContentSync
 		return true;
 	}
 
-	public static void HostSendManifest()
+	public static void HostSendManifest(RemotePeer peer)
 	{
 		List<ContentEntry> entries = new List<ContentEntry>();
 		if (TweakerContent.Available)
@@ -71,7 +71,7 @@ internal static class ContentSync
 		}
 		_hostEntries = entries;
 		int slot = SaveAndLoad.SAVE_SLOT;
-		MpSession.Send(MsgId.ContentManifest, (NetWriter w) =>
+		MpSession.SendTo(peer, MsgId.ContentManifest, (NetWriter w) =>
 		{
 			w.WriteInt(slot);
 			ContentManifest.Write(w, entries);

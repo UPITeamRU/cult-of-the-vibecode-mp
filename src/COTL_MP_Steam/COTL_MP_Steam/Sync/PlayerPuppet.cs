@@ -10,7 +10,7 @@ internal sealed class PlayerPuppet : MonoBehaviour
 {
 	private readonly SnapshotSmoother _smoother = new SnapshotSmoother(
 		snapDistance: 6f,
-		followSharpness: 16f,
+		followSharpness: 26f,
 		maxLeadSeconds: 0.06f,
 		maxSpeed: 18f,
 		stopDeadband: 0.02f,
@@ -20,6 +20,16 @@ internal sealed class PlayerPuppet : MonoBehaviour
 	private PlayerFarming _player;
 	private int _lastSnapCount;
 	private float _nextStaleLogAt;
+	private uint? _animationSeq;
+
+	internal bool BeginAnimation(uint seq)
+	{
+		if (_smoother.HasTarget && SnapshotSmoother.IsNewerSeq(_smoother.LastSeq, seq) &&
+			(StateMachine.State)_smoother.LastState != StateMachine.State.CustomAnimation)
+			return false;
+		_animationSeq = seq;
+		return true;
+	}
 
 	public Vector3 TargetPosition => ToUnity(_smoother.TargetPosition);
 	public Vector2 SmoothedVelocity => new Vector2(_smoother.SmoothedVelocity.X, _smoother.SmoothedVelocity.Y);
@@ -76,13 +86,14 @@ internal sealed class PlayerPuppet : MonoBehaviour
 		{
 			bool lockStateChanges = stateMachine.LockStateChanges;
 			stateMachine.LockStateChanges = false;
-			stateMachine.CURRENT_STATE = state;
-			stateMachine.LockStateChanges = lockStateChanges;
+			try { stateMachine.CURRENT_STATE = state; }
+			finally { stateMachine.LockStateChanges = lockStateChanges; }
 		}
 	}
 
 	public void ResetForRoom(uint roomEpoch, Vector3 position)
 	{
+		_animationSeq = null;
 		_smoother.ResetForRoom(roomEpoch, ToNet(position));
 		_lastSnapCount = _smoother.SnapCount;
 		TeleportImmediate(position);
@@ -108,7 +119,7 @@ internal sealed class PlayerPuppet : MonoBehaviour
 			return false;
 		}
 
-		if (_smoother.SnapCount != _lastSnapCount)
+		if (_smoother.SnapCount != _lastSnapCount && !_player.GoToAndStopping)
 		{
 			_lastSnapCount = _smoother.SnapCount;
 			TeleportImmediate(ToUnity(_smoother.CurrentPosition));
@@ -119,12 +130,17 @@ internal sealed class PlayerPuppet : MonoBehaviour
 		{
 			state2.facingAngle = sample.Facing;
 			state2.LookAngle = sample.Look;
-			StateMachine.State desiredState = (StateMachine.State)sample.State;
-			if (state2.CURRENT_STATE != desiredState && (_player == null || !_player.GoToAndStopping))
+			if (_animationSeq.HasValue && SnapshotSmoother.IsNewerSeq(sample.Seq, _animationSeq.Value))
+				_animationSeq = null;
+			if (!_player.GoToAndStopping && !_animationSeq.HasValue)
 			{
-				state2.LockStateChanges = false;
-				state2.CURRENT_STATE = desiredState;
-				state2.LockStateChanges = true;
+				StateMachine.State desired = (StateMachine.State)sample.State;
+				if (_player.playerController != null && _player.playerController.BlizzardAnims)
+				{
+					if (desired == StateMachine.State.Idle) desired = StateMachine.State.Idle_Winter;
+					if (desired == StateMachine.State.Moving) desired = StateMachine.State.Moving_Winter;
+				}
+				ForceState(_player, desired);
 			}
 		}
 		return true;
@@ -136,6 +152,7 @@ internal sealed class PlayerPuppet : MonoBehaviour
 		Rigidbody2D rigidbody2D = ((_player != null && _player.unitObject != null) ? _player.unitObject.rb : null);
 		if (rigidbody2D != null)
 		{
+			rigidbody2D.velocity = Vector2.zero;
 			rigidbody2D.position = position;
 		}
 	}
@@ -149,14 +166,15 @@ internal sealed class PlayerPuppet : MonoBehaviour
 		// Let local scripted GoToAndStop (e.g. room-entry walk-in callbacks on Lamb) complete without fighting the puppet.
 		if (_player != null && _player.GoToAndStopping)
 		{
-			_smoother.ForcePosition(ToNet(transform.position));
+			_smoother.ObserveScriptedPosition(ToNet(transform.position));
+			if (_player.state != null && _player.state.CURRENT_STATE == StateMachine.State.InActive)
+				ForceState(_player, StateMachine.State.Moving);
 			return;
 		}
 
 		RoomBounds2D bounds = DungeonSync.GetActiveRoomBounds();
 		NetVec3 stepped = _smoother.Step(Time.unscaledTime, Time.unscaledDeltaTime, bounds);
-		Vector3 nextPos = ToUnity(stepped);
-		transform.position = nextPos;
+		TeleportImmediate(ToUnity(stepped));
 	}
 
 	private void FixedUpdate()
@@ -172,6 +190,7 @@ internal sealed class PlayerPuppet : MonoBehaviour
 		Rigidbody2D rigidbody2D = ((_player != null && _player.unitObject != null) ? _player.unitObject.rb : null);
 		if (rigidbody2D != null)
 		{
+			rigidbody2D.velocity = Vector2.zero;
 			rigidbody2D.position = transform.position;
 		}
 	}

@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using COTL_MP_Steam.Core.Math;
 using COTL_MP_Steam.Core.Sync;
@@ -28,11 +29,17 @@ internal static class BaseRoomSync
 	private static FollowerLocation _pendingDest;
 	private static Vector3 _pendingDoorPos;
 	private static float _pendingQueuedAt;
+	private static int _placementGeneration;
+	private static uint _placingEpoch;
+
+	internal static bool Placing => _placingEpoch != 0;
 
 	public static bool IsDoorImmune => !SyncMutants.DisableRoomTransitionEpoch && Time.unscaledTime < _doorImmuneUntil;
 
 	internal static void ClearPending()
 	{
+		_placementGeneration++;
+		_placingEpoch = 0;
 		_hasPendingBaseRoom = false;
 	}
 
@@ -50,14 +57,14 @@ internal static class BaseRoomSync
 		{
 			Replaying = false;
 			InPositionPlayer = false;
-			_doorImmuneUntil = 0f;
-			_hasPendingBaseRoom = false;
+			_doorImmuneUntil = _nextNotice = _nextGuestRequest = 0f;
+			ClearPending();
 		};
 	}
 
 	private static void Tick()
 	{
-		if (!_hasPendingBaseRoom || !MpSession.IsClient || !MpSession.Connected)
+		if (!_hasPendingBaseRoom || !MpSession.IsClient || !MpSession.Connected || Placing)
 		{
 			return;
 		}
@@ -79,8 +86,11 @@ internal static class BaseRoomSync
 		Vector3 doorPos = _pendingDoorPos;
 		uint epoch = _pendingEpoch;
 		_hasPendingBaseRoom = false;
+		if (epoch <= MpSession.RoomEpoch) return;
 		if (PlayerFarming.Location == dest)
 		{
+			MpSession.SetRoomEpoch(epoch);
+			PlayerSync.ResetRemoteForRoom(epoch, Slots.Local.transform.position);
 			return;
 		}
 		MpLog.Info($"flushing buffered base door to {dest} (epoch {epoch})");
@@ -193,7 +203,7 @@ internal static class BaseRoomSync
 		Vector3 doorPos = reader.ReadVector3();
 		bool pingOnly = reader.ReadBool();
 
-		if (!MpSession.IsHost || !MpSession.Connected)
+		if (!MpSession.IsHost || !MpSession.Connected || clientEpoch != MpSession.RoomEpoch)
 		{
 			return;
 		}
@@ -208,7 +218,12 @@ internal static class BaseRoomSync
 		{
 			return;
 		}
-		if (PlayerFarming.Location == destination || clientEpoch != MpSession.RoomEpoch)
+		PlayerFarming local = Slots.Local;
+		if (PlayerFarming.Location == destination || local == null || local.state == null ||
+			local.state.CURRENT_STATE == StateMachine.State.InActive || local.GoToAndStopping ||
+			(MMConversation.isPlaying && !MMConversation.isBark) || LetterBox.IsPlaying ||
+			PlayerFarming.IsAnyPlayerCarryingBody() || PlayerFarming.IsAnyPlayerChargingSnowball() ||
+			PlayerFarming.IsAnyPlayerInInteractionWithRanchable())
 		{
 			return;
 		}
@@ -230,29 +245,23 @@ internal static class BaseRoomSync
 			return;
 		}
 
-		if (!SyncMutants.DisableRoomTransitionEpoch && epoch <= MpSession.RoomEpoch)
+		if (!SyncMutants.DisableRoomTransitionEpoch && (epoch <= MpSession.RoomEpoch || epoch <= _placingEpoch ||
+			(_hasPendingBaseRoom && epoch <= _pendingEpoch)))
 		{
 			return;
 		}
 
-		MpSession.SetRoomEpoch(epoch);
 		FlightRecorder.RecordEvent("base_door_recv", new Dictionary<string, object>
 		{
 			["epoch"] = epoch,
 			["dest"] = destination.ToString()
 		});
-		if (SaveHandoff.Receiving || SceneSync.HasPending || MMTransition.IsPlaying || (IsBaseSubLocation(destination) && BiomeBaseManager.Instance == null))
-		{
-			_hasPendingBaseRoom = true;
-			_pendingEpoch = epoch;
-			_pendingDest = destination;
-			_pendingDoorPos = doorPos;
-			_pendingQueuedAt = Time.unscaledTime;
-			MpLog.Info($"buffered base door to {destination} (epoch {epoch}) until Base finishes loading");
-			return;
-		}
-		_hasPendingBaseRoom = false;
-		ExecuteLocalTransition(destination, doorPos, epoch, isHostInitiated: false);
+		_hasPendingBaseRoom = true;
+		_pendingEpoch = epoch;
+		_pendingDest = destination;
+		_pendingDoorPos = doorPos;
+		_pendingQueuedAt = Time.unscaledTime;
+		Tick();
 	}
 
 	private static void ExecuteLocalTransition(FollowerLocation destination, Vector3 doorPos, uint targetEpoch, bool isHostInitiated)
@@ -265,7 +274,7 @@ internal static class BaseRoomSync
 			if (eb != null)
 			{
 				Vector3 p = eb.transform.position;
-				candidates.Add(new DoorCandidate((int)eb.Destination, new NetVec3(p.x, p.y, p.z), eb.gameObject.activeInHierarchy, i));
+				candidates.Add(new DoorCandidate((int)eb.Destination, new NetVec3(p.x, p.y, p.z), eb.isActiveAndEnabled, i));
 			}
 		}
 
@@ -290,12 +299,19 @@ internal static class BaseRoomSync
 			return;
 		}
 
+		if (isHostInitiated && (match.MatchedIndex < 0 || !allDoors[match.MatchedIndex].isActiveAndEnabled ||
+			allDoors[match.MatchedIndex]._triggered || match.Mode != DoorMatchMode.ExactRadius))
+			return;
+
 		if (isHostInitiated)
 		{
 			BroadcastHostBaseRoom(destination, doorPos);
 			targetEpoch = MpSession.RoomEpoch;
 		}
 
+		int generation = ++_placementGeneration;
+		_placingEpoch = targetEpoch;
+		NetRunner.Instance.StartCoroutine(WatchPlacement(generation));
 		Replaying = true;
 		try
 		{
@@ -307,7 +323,6 @@ internal static class BaseRoomSync
 				}
 			}
 			PlayerFarming.Instance?.DropDeadFollower();
-			MMTransition.StopCurrentTransition();
 			PlayerFarming.SetStateForAllPlayers(StateMachine.State.InActive);
 			FollowerLocation from = PlayerFarming.Location;
 			Vector3 wasAt = local.transform.position;
@@ -317,6 +332,7 @@ internal static class BaseRoomSync
 				MpLog.Info($"following to {destination} via BiomeBaseManager direct fallback (no local EnterBuilding present)");
 				MMTransition.Play(MMTransition.TransitionType.ChangeRoom, MMTransition.Effect.BlackFade, MMTransition.NO_SCENE, 0.4f, "", () =>
 				{
+					if (generation != _placementGeneration) return;
 					if (destination == FollowerLocation.Church)
 					{
 						TempleDecorationsManager.Instance?.SpawnDecorations(null, forceReload: false);
@@ -340,6 +356,8 @@ internal static class BaseRoomSync
 
 			MMTransition.Play(MMTransition.TransitionType.ChangeRoom, MMTransition.Effect.BlackFade, MMTransition.NO_SCENE, 0.4f, "", () =>
 			{
+				if (generation != _placementGeneration || door == null) return;
+				door._triggered = true;
 				InPositionPlayer = true;
 				try
 				{
@@ -374,7 +392,6 @@ internal static class BaseRoomSync
 				CanvasConstants.instance?.Show();
 			}
 			door.lastVisitTime = Time.time;
-			door._triggered = true;
 			MpLog.Info($"following through the door to {destination} ({match.Mode})");
 		}
 		catch (Exception ex)
@@ -461,19 +478,41 @@ internal static class BaseRoomSync
 		FinalizePlacement(destination, from, wasAt, local, targetEpoch, DoorMatchMode.BiomeBaseManagerFallback);
 	}
 
+	private static IEnumerator WatchPlacement(int generation)
+	{
+		float deadline = Time.realtimeSinceStartup + 12f;
+		while (generation == _placementGeneration && Placing && Time.realtimeSinceStartup < deadline)
+			yield return null;
+		if (generation == _placementGeneration && Placing)
+		{
+			MpLog.Warn($"base placement {_placingEpoch} did not complete");
+			_placingEpoch = 0;
+			_placementGeneration++;
+		}
+	}
+
 	private static void FinalizePlacement(FollowerLocation destination, FollowerLocation from, Vector3 wasAt, PlayerFarming local, uint targetEpoch, DoorMatchMode mode)
 	{
-		if (local == null)
+		NetRunner.Instance.StartCoroutine(WhenActivated(_placementGeneration));
+
+		IEnumerator WhenActivated(int generation)
 		{
-			return;
+			// ActivateLocationRoutine publishes the destination after WaitForEndOfFrame.
+			while (generation == _placementGeneration && PlayerFarming.Location != destination)
+				yield return null;
+			if (local == null || generation != _placementGeneration || targetEpoch != _placingEpoch)
+				yield break;
+			_placingEpoch = 0;
+			if (targetEpoch < MpSession.RoomEpoch) yield break;
+			MpSession.SetRoomEpoch(targetEpoch);
+			Place(destination, from, wasAt, local, targetEpoch, mode);
 		}
+	}
+
+	private static void Place(FollowerLocation destination, FollowerLocation from, Vector3 wasAt, PlayerFarming local, uint targetEpoch, DoorMatchMode mode)
+	{
 		PlayerFarming.Instance = local;
-		// LocationManager updates the static Location on the following frame. A DoorRoom or
-		// Church entrance may lie entirely outside the previous Base ground collider.
-		bool clamped = false;
-		Vector3 safePos = PlayerFarming.Location == destination
-			? Slots.ClampToWalkableBounds(local.transform.position, out clamped)
-			: local.transform.position;
+		Vector3 safePos = Slots.ClampToWalkableBounds(local.transform.position, out bool clamped);
 		if (clamped)
 		{
 			local.transform.position = safePos;

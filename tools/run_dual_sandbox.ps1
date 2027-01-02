@@ -1,9 +1,9 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Isolated 1-PC dual-instance Host + Guest sandbox launcher for COTL-COOP Layer 2 QA.
+    Isolated 1-PC Host + 1-3 Guest sandbox launcher for COTL-COOP Layer 2 QA.
 .DESCRIPTION
-    Prepares read-only junction/hardlink sandboxes under local/sandbox/{host,guest}
+    Prepares read-only junction/hardlink sandboxes under local/sandbox/{host,guest,guest2,guest3}
     with stripped boot.config (removing single-instance=), isolated saves_root,
     isolated BepInEx configs/logs, optional tools/udp_chaos_proxy.py, strict PID
     tracking, log/exception auditing, and tools/flight_diff.py verification.
@@ -18,8 +18,9 @@ param(
     [ValidateSet("Release", "Debug")]
     [string]$BuildConfig = "Release",
     [switch]$PrepareOnly,
-    [ValidateSet("S01_HandshakeAndBaseSync","S00_MainMenu","S02_BaseDoors","S03_DungeonEntry","S04_Revive","S05_CultReturn","S06_BaseResources","S07_EnemyVisibility")]
+    [ValidateSet("S01_HandshakeAndBaseSync","S00_MainMenu","S02_BaseDoors","S03_DungeonEntry","S04_Revive","S05_CultReturn","S06_BaseResources","S07_EnemyVisibility","S08_PartyJoin")]
     [string]$Scenario = "S01_HandshakeAndBaseSync",
+    [ValidateRange(3,4)][int]$PartySize = 3,
     [switch]$Chaos,
     [double]$RttMs = 120.0,
     [double]$JitterMs = 25.0,
@@ -303,6 +304,43 @@ function Get-PlanarDistance($A, $B) {
     return [Math]::Sqrt($dx * $dx + $dy * $dy)
 }
 
+function Start-SandboxGuest([string]$guestDir, [int]$GuestPort, [int]$GuestBridgePort, [int]$guestTargetPort) {
+    $guestArgs = @(
+        "-silent-crashes",
+        "-noaudio",
+        "-screen-fullscreen", "0",
+        "-screen-width", "960",
+        "-screen-height", "540",
+        "-popupwindow",
+        "-logFile", "`"$(Join-Path $guestDir 'logs\Player.log')`"",
+        "--mp-transport=local",
+        "--mp-role=guest",
+        "--mp-bind=127.0.0.1:$GuestPort",
+        "--mp-peer=127.0.0.1:$guestTargetPort",
+        "--mp-save-dir=`"$(Join-Path $guestDir 'saves_root')`"",
+        "--mp-skip-intro",
+        "--mp-flight-recorder=`"$(Join-Path $guestDir 'logs')`"",
+        "--mp-bridge-port=$GuestBridgePort"
+    ) -join " "
+
+    $proc = Start-Process -FilePath (Join-Path $guestDir "Cult Of The Lamb.exe") -WorkingDirectory $guestDir -ArgumentList $guestArgs -PassThru -WindowStyle Hidden
+    $spawnedPids.Add($proc.Id)
+    return $proc
+}
+
+function Test-PartyPositions($states) {
+    for ($slot = 0; $slot -lt $states.Count; $slot++) {
+        $player = $states[$slot]
+        if (!$player -or !$player.connected -or !$player.main_local -or !$player.in_bounds -or
+            $player.slot -ne $slot -or $player.players -ne $states.Count -or $player.trans -ne 'idle' -or
+            $player.lstate -ne 'Idle' -or $player.loc -ne 'Base' -or $player.epoch -ne $states[0].epoch) { return $false }
+        foreach ($view in $states) {
+            if (!$view -or !$view.party_pos[$slot] -or (Get-PlanarDistance $player.lpos $view.party_pos[$slot]) -ge 0.25) { return $false }
+        }
+    }
+    return $true
+}
+
 $slotLock = $null
 $spawnedPids = New-Object System.Collections.Generic.List[int]
 
@@ -311,6 +349,8 @@ try {
         throw "Game executable not found under GameDir: $GameDir"
     }
 
+    $partyTest = $Scenario -eq 'S08_PartyJoin'
+    if ($partyTest -and $Chaos) { throw "The UDP chaos proxy supports only one guest." }
     Acquire-SlotLock
 
     $modOutDir = Join-Path $RepoDir "src\COTL_MP_Steam\bin\$BuildConfig\netstandard2.1"
@@ -323,6 +363,13 @@ try {
     $hostDir = Prepare-SandboxInstance -Role "host" -ModOutDir $modOutDir -ModAssetsDir $modAssetsDir
     $guestDir = Prepare-SandboxInstance -Role "guest" -ModOutDir $modOutDir -ModAssetsDir $modAssetsDir
 
+    $extraDirs = @{}
+    $extraProcs = @{}
+    if ($partyTest) {
+        for ($slot = 2; $slot -lt $PartySize; $slot++) {
+            $extraDirs[$slot] = Prepare-SandboxInstance -Role "guest$slot" -ModOutDir $modOutDir -ModAssetsDir $modAssetsDir
+        }
+    }
     Write-Output "[sandbox] Verified host=$hostDir guest=$guestDir (single-instance stripped, saves isolated, Steam install untouched)"
 
     if ($PrepareOnly) {
@@ -379,32 +426,13 @@ try {
         "--mp-bridge-port=$HostBridgePort"
     ) -join " "
 
-    $guestArgs = @(
-        "-silent-crashes",
-        "-noaudio",
-        "-screen-fullscreen", "0",
-        "-screen-width", "960",
-        "-screen-height", "540",
-        "-popupwindow",
-        "-logFile", "`"$(Join-Path $guestDir 'logs\Player.log')`"",
-        "--mp-transport=local",
-        "--mp-role=guest",
-        "--mp-bind=127.0.0.1:$GuestPort",
-        "--mp-peer=127.0.0.1:$guestTargetPort",
-        "--mp-save-dir=`"$(Join-Path $guestDir 'saves_root')`"",
-        "--mp-skip-intro",
-        "--mp-flight-recorder=`"$(Join-Path $guestDir 'logs')`"",
-        "--mp-bridge-port=$GuestBridgePort"
-    ) -join " "
-
     $hostProc = Start-Process -FilePath (Join-Path $hostDir "Cult Of The Lamb.exe") -WorkingDirectory $hostDir -ArgumentList $hostArgs -PassThru -WindowStyle Hidden
     $spawnedPids.Add($hostProc.Id)
     Write-Output "[sandbox] Launched Host PID=$($hostProc.Id)"
 
     Start-Sleep -Seconds 2
 
-    $guestProc = Start-Process -FilePath (Join-Path $guestDir "Cult Of The Lamb.exe") -WorkingDirectory $guestDir -ArgumentList $guestArgs -PassThru -WindowStyle Hidden
-    $spawnedPids.Add($guestProc.Id)
+    $guestProc = Start-SandboxGuest $guestDir $GuestPort $GuestBridgePort $guestTargetPort
     Write-Output "[sandbox] Launched Guest PID=$($guestProc.Id)"
 
     # Poll DevBridge readiness & crash detection until timeout
@@ -451,6 +479,46 @@ try {
             if (!(Invoke-BridgeCommand $GuestBridgePort "JOIN_LOCAL")) { throw "Local join failed" }
             $stage = "sync"
         }
+        elseif ($stage -in 'nextGuest','joinParty','party','partyWalk') {
+            if ($stage -eq 'nextGuest') {
+                $slot = 2 + $extraProcs.Count
+                $port = $GuestBridgePort + $slot - 1
+                $extraProcs[$slot] = Start-SandboxGuest $extraDirs[$slot] ($ProxyGuestPort + $slot - 1) $port $HostPort
+                Write-Output "[sandbox] Launched guest$slot PID=$($extraProcs[$slot].Id)"
+                $stage = 'joinParty'
+            }
+            $states = @($h, $g)
+            for ($i = 2; $i -le $slot; $i++) {
+                if ($extraProcs[$i].HasExited) { throw "Guest $i exited early" }
+                $view = Invoke-BridgeCommand ($GuestBridgePort + $i - 1) 'GET_STATE' 1000
+                if ($view -and !$view.isolated) { throw "Guest $i save isolation failed" }
+                $states += $view
+            }
+            $last = $states[$slot]
+            if ($stage -eq 'joinParty') {
+                if ($last -and $last.scene -eq 'Main Menu' -and $last.trans -eq 'idle') {
+                    if (!(Invoke-BridgeCommand $port 'JOIN_LOCAL')) { throw "Guest $slot join failed" }
+                    $stage = 'party'
+                }
+            } elseif (!(Test-PartyPositions $states)) {
+                $stableSince = $null
+            } elseif (!$stableSince) {
+                $stableSince = Get-Date
+            } elseif (((Get-Date) - $stableSince).TotalSeconds -ge 2) {
+                $stableSince = $null
+                if ($stage -eq 'party') {
+                    $origin = $last.lpos
+                    $move = [string]::Format([cultureinfo]::InvariantCulture, 'MOVE_TO {0} {1}', ($origin[0] - 1.5), $origin[1])
+                    if (!(Invoke-BridgeCommand $port $move)) { throw "Guest $slot move failed" }
+                    $stage = 'partyWalk'
+                } else {
+                    $distance = Get-PlanarDistance $last.lpos $origin
+                    if ($distance -lt 0.75) { throw "Guest $slot did not move ($distance)" }
+                    Write-Output "[sandbox] Guest $slot walked $distance units. All $($states.Count) clients agree on every slot within 0.25."
+                    $stage = if ($states.Count -eq $PartySize) { 'passed' } else { 'nextGuest' }
+                }
+            }
+        }
         elseif ($stage -eq 'balance' -and $g.points -eq 2 -and $g.stones -eq 1 -and $g.pieces -eq 2) {
             $probe = Invoke-BridgeCommand $GuestBridgePort 'CULT_PROBE'
             if (!$probe) { throw "Cult purchase probe failed" }
@@ -486,7 +554,9 @@ try {
                         $distance = Get-PlanarDistance $g.lpos $origin
                         if ($distance -lt 0.75) { throw "Guest did not move ($distance)" }
                         Write-Output "[sandbox] Guest walked $distance units, both peers agree on both positions within 0.25 units"
-                        if ($Scenario -eq 'S06_BaseResources') {
+                        if ($partyTest) {
+                            $stage = 'nextGuest'
+                        } elseif ($Scenario -eq 'S06_BaseResources') {
                             $fixture = Invoke-BridgeCommand $HostBridgePort 'BASE_FIXTURE' 8000
                             $ids = "$($fixture.id) $($fixture.follower)"
                             $stage = 'station'
@@ -676,6 +746,20 @@ try {
     # Audit logs for exceptions / broken patches
     $logIssues = @(Audit-InstanceLogs -Role "host" -InstDir $hostDir)
     $logIssues += @(Audit-InstanceLogs -Role "guest" -InstDir $guestDir)
+
+    if ($partyTest -and !$failedReason) {
+        foreach ($slot in $extraDirs.Keys) {
+            $logIssues += @(Audit-InstanceLogs -Role "guest$slot" -InstDir $extraDirs[$slot])
+        }
+        foreach ($dir in (@($guestDir) + @($extraDirs.Values))) {
+            $log = Join-Path $dir "BepInEx\LogOutput.log"
+            if (!(Test-Path -LiteralPath $log)) { continue } # Reported by Audit-InstanceLogs.
+            $loads = @(Select-String -LiteralPath $log -Pattern 'save received .*; entering ')
+            if ($loads.Count -ne 1) { $logIssues += "Expected exactly one initial save in $dir, found $($loads.Count)" }
+            $spawns = @(Select-String -LiteralPath $log -SimpleMatch 'spawning remote guest puppet as local slot')
+            if ($spawns.Count -ne ($PartySize - 2)) { $logIssues += "Unexpected number of guest puppet spawns in $dir ($($spawns.Count))" }
+        }
+    }
 
     # Run flight_diff.py if both traces were produced
     $hostTrace = Get-ChildItem -LiteralPath (Join-Path $hostDir "logs") -Filter "flight_*.jsonl" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1

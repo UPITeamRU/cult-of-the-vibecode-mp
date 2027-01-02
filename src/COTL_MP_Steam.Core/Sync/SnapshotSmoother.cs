@@ -111,12 +111,8 @@ public sealed class SnapshotSmoother
         _velocity = NetVec2.Zero;
     }
 
-    public void ForcePosition(NetVec3 position)
-    {
-        _currentPosition = position;
-        _targetPosition = position;
-        _velocity = NetVec2.Zero;
-    }
+    // A scripted local walk can temporarily own the transform. Preserve the latest wire target.
+    public void ObserveScriptedPosition(NetVec3 position) => _currentPosition = position;
 
     public bool Apply(SnapshotSample sample, double localNow, RoomBounds2D bounds = null)
     {
@@ -188,34 +184,20 @@ public sealed class SnapshotSmoother
             {
                 _velocity = NetVec2.Zero;
             }
-            else if (sample.HasExplicitVelocity)
-            {
-                NetVec2 clamped = ClampSpeed(sample.Velocity, _maxSpeed);
-                _velocity = NetVec2.Lerp(_velocity, clamped, _velocityEmaAlpha);
-            }
             else
             {
-                double dt = 0;
-                if (sample.SenderTime > _lastSenderTime + 1e-4 && _lastSenderTime > 0)
-                    dt = sample.SenderTime - _lastSenderTime;
-                else if (localNow > _targetReceivedAt)
-                    dt = localNow - _targetReceivedAt;
-
-                if (dt < _minSampleDt)
-                    dt = _minSampleDt;
-                if (dt > 0.5)
-                    dt = 0.5;
-
-                NetVec2 instVel = disp / (float)dt;
-                if (instVel.Magnitude > _maxSpeed * 1.5f)
+                double dt = sample.SenderTime > _lastSenderTime
+                    ? sample.SenderTime - _lastSenderTime
+                    : localNow - _targetReceivedAt;
+                dt = System.Math.Max(_minSampleDt, System.Math.Min(dt, 0.5));
+                NetVec2 instVel = sample.HasExplicitVelocity ? sample.Velocity : disp / (float)dt;
+                if (!float.IsFinite(instVel.SqrMagnitude) || instVel.Magnitude > _maxSpeed * 1.5f ||
+                    NetVec2.Dot(instVel, disp) < 0f)
                 {
-                    // Reject impossible single-frame displacement spike (e.g., jitter burst).
-                    instVel = ClampSpeed(instVel, _maxSpeed);
+                    _velocity = NetVec2.Zero;
+                    instVel = NetVec2.Zero;
                 }
-                else
-                {
-                    instVel = ClampSpeed(instVel, _maxSpeed);
-                }
+                instVel = ClampSpeed(instVel, _maxSpeed);
 
                 // If direction sharply reversed against prior velocity while displacement is tiny, dampen aggressively.
                 if (_velocity.SqrMagnitude > 0.01f && NetVec2.Dot(instVel, _velocity) < 0f && dist < 0.15f)
@@ -243,7 +225,7 @@ public sealed class SnapshotSmoother
         _lastState = sample.State;
         _hasSample = true;
 
-        if (snapped && sample.HasExplicitVelocity)
+        if (snapped && sample.HasExplicitVelocity && sample.Velocity.SqrMagnitude <= _maxSpeed * _maxSpeed)
         {
             _velocity = ClampSpeed(sample.Velocity, _maxSpeed);
         }
@@ -279,7 +261,8 @@ public sealed class SnapshotSmoother
         if (_maxLeadSeconds > 0f && _velocity.SqrMagnitude > 0.0025f)
         {
             float clampedAge = (float)System.Math.Min(age, _maxLeadSeconds);
-            float damp = 1f - 0.5f * (clampedAge / _maxLeadSeconds);
+            // Fade lead back to zero at the horizon, including when a stop packet was lost.
+            float damp = 1f - clampedAge / _maxLeadSeconds;
             leadOffset = _velocity * (clampedAge * damp);
             // Never lead further than 0.75 units ahead of last confirmed target.
             float leadMag = leadOffset.Magnitude;

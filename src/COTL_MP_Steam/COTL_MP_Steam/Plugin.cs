@@ -23,7 +23,7 @@ public class Plugin : BaseUnityPlugin
 
 	public const string PluginName = "COTL MP Steam";
 
-	public const string PluginVer = "0.2.0";
+	public const string PluginVer = "0.2.1";
 
 	internal static ManualLogSource Log;
 

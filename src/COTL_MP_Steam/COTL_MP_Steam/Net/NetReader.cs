@@ -15,6 +15,14 @@ internal sealed class NetReader
 
 	public int Remaining => _end - _position;
 
+	// Transport receive buffers are reused as soon as Dispatch returns.
+	internal NetReader CopyRemaining()
+	{
+		byte[] copy = new byte[Remaining];
+		Buffer.BlockCopy(_buffer, _position, copy, 0, copy.Length);
+		return new NetReader(copy, 0, copy.Length);
+	}
+
 	public NetReader(byte[] buffer, int offset, int length)
 	{
 		_buffer = buffer;

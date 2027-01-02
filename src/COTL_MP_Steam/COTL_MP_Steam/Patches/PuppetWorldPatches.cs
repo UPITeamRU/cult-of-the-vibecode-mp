@@ -14,6 +14,13 @@ internal static class PuppetWorldPatches
 	private static float _nextHostLeadsNotice;
 
 	[HarmonyPrefix]
+	[HarmonyPatch(typeof(RoomLockController), "OnTriggerExit2D")]
+	private static bool OnlyLocalPlayerCanLockRoom(Collider2D collision)
+	{
+		return !MpSession.Connected || collision == null || !Slots.IsRemote(collision.GetComponent<PlayerFarming>());
+	}
+
+	[HarmonyPrefix]
 	[HarmonyPatch(typeof(Interactor), "Update")]
 	private static bool PuppetsShowNoPrompt(Interactor __instance)
 	{

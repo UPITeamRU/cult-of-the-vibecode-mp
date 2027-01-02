@@ -9,7 +9,7 @@ using UnityEngine;
 namespace COTL_MP_Steam.Net;
 
 /// <summary>
-/// Dev-only loopback UDP transport for 1-PC dual-instance sandbox testing (active ONLY when
+/// Dev-only loopback UDP transport for 1-PC multi-instance sandbox testing (active ONLY when
 /// `--mp-transport=local` is passed on the command line). Implements two independent reliable
 /// ordered lanes (gameplay Lane 0 + bulk Lane 1) with automatic UDP fragmentation (so 192 KB
 /// SaveHandoff chunks transfer cleanly), per-packet ACKs/retransmit, and unreliable datagrams.
@@ -57,15 +57,6 @@ internal sealed class LocalUdpTransport : ITransport
 		public readonly Dictionary<uint, FragmentBucket> Fragments = new Dictionary<uint, FragmentBucket>();
 		public long PendingBytes;
 
-		public void Reset()
-		{
-			NextSendSeq = 1;
-			ExpectedRecvSeq = 1;
-			InFlight.Clear();
-			OutOfOrder.Clear();
-			Fragments.Clear();
-			PendingBytes = 0;
-		}
 	}
 
 	public static bool IsEnabled { get; private set; }
@@ -146,21 +137,32 @@ internal sealed class LocalUdpTransport : ITransport
 	public static string LocalSyntheticName => ConfiguredRole == "guest" ? "LocalGuest" : "LocalHost";
 
 	private UdpClient _udp;
-	private IPEndPoint _remoteEp;
-	private CSteamID _remoteSteamId = CSteamID.Nil;
+	private sealed class Link
+	{
+		internal readonly CSteamID Id;
+		internal readonly IPEndPoint Endpoint;
+		internal readonly LaneState[] Lanes = { new LaneState(), new LaneState() };
+		internal float RttMs = 10f;
+		internal uint NextUnreliableSeq = 1;
+		internal long Pending => Lanes[0].PendingBytes + Lanes[1].PendingBytes;
+
+		internal Link(ulong id, IPEndPoint endpoint)
+		{
+			Id = new CSteamID(id);
+			Endpoint = endpoint;
+		}
+	}
+
+	private readonly Dictionary<ulong, Link> _links = new();
+	private Link _connecting;
 	private bool _listening;
-	private bool _connecting;
-	private bool _connected;
 	private float _nextConnectPing;
-	private float _rttMs = 10f;
-	private uint _nextUnreliableSeq = 1;
-	private readonly LaneState[] _lanes = new LaneState[2] { new LaneState(), new LaneState() };
 
 	public bool IsLocalLoopback => true;
 	public int MaxLinks { get; set; } = 1;
 	public bool Listening => _listening;
-	public bool HasConnection => _connecting || _connected;
-	public bool Connected => _connected;
+	public bool HasConnection => _connecting != null || Connected;
+	public bool Connected => _links.Count != 0;
 
 	public event Action<ulong> OnConnected;
 	public event Action<ulong, string> OnDisconnected;
@@ -193,9 +195,7 @@ internal sealed class LocalUdpTransport : ITransport
 	{
 		EnsureSocket();
 		_listening = true;
-		_remoteEp = ConfiguredPeer ?? new IPEndPoint(IPAddress.Loopback, 27771);
-		_remoteSteamId = new CSteamID(GuestSteamId);
-		MpLog.Info($"[LocalUdp] listening on {ConfiguredBind} for peer {_remoteEp}");
+		MpLog.Info($"[LocalUdp] listening on {ConfiguredBind} for up to {MaxLinks} guests");
 	}
 
 	public void Connect(CSteamID host)
@@ -207,18 +207,14 @@ internal sealed class LocalUdpTransport : ITransport
 	{
 		EnsureSocket();
 		_listening = false;
-		_connecting = true;
-		_connected = false;
-		_remoteEp = ConfiguredPeer ?? new IPEndPoint(IPAddress.Loopback, 27770);
-		_remoteSteamId = new CSteamID(hostPeerId != 0 ? hostPeerId : HostSteamId);
-		_lanes[0].Reset();
-		_lanes[1].Reset();
+		_connecting = new Link(hostPeerId != 0 ? hostPeerId : HostSteamId,
+			ConfiguredPeer ?? new IPEndPoint(IPAddress.Loopback, 27770));
 		_nextConnectPing = 0f;
-		MpLog.Info($"[LocalUdp] connecting from {ConfiguredBind} to {_remoteEp}");
+		MpLog.Info($"[LocalUdp] connecting from {ConfiguredBind} to {_connecting.Endpoint}");
 	}
 
-	public bool IsConnected(CSteamID remote) => _connected && remote == _remoteSteamId;
-	public bool IsConnected(ulong peerId) => _connected && peerId == _remoteSteamId.m_SteamID;
+	public bool IsConnected(CSteamID remote) => IsConnected(remote.m_SteamID);
+	public bool IsConnected(ulong peerId) => _links.ContainsKey(peerId);
 
 	public void ApplySendRate()
 	{
@@ -231,7 +227,7 @@ internal sealed class LocalUdpTransport : ITransport
 
 	public void Send(ulong peerId, byte[] buffer, int offset, int length, bool reliable, bool bulk = false)
 	{
-		if (!_connected || _udp == null || _remoteEp == null || peerId != _remoteSteamId.m_SteamID)
+		if (_udp == null || !_links.TryGetValue(peerId, out Link link))
 			return;
 		if (length <= 0 || length > Protocol.MaxMessageBytes)
 			return;
@@ -243,13 +239,13 @@ internal sealed class LocalUdpTransport : ITransport
 		{
 			if (length > MaxChunkPayload)
 				return;
-			uint seq = _nextUnreliableSeq++;
+			uint seq = link.NextUnreliableSeq++;
 			byte[] frame = BuildFrame(baseFlags, (byte)laneIdx, seq, 0, 1, buffer, offset, length);
-			SendRaw(frame, _remoteEp);
+			SendRaw(frame, link.Endpoint);
 			return;
 		}
 
-		LaneState lane = _lanes[laneIdx];
+		LaneState lane = link.Lanes[laneIdx];
 		int fragCount = (length + MaxChunkPayload - 1) / MaxChunkPayload;
 		if (fragCount > ushort.MaxValue)
 		{
@@ -275,7 +271,7 @@ internal sealed class LocalUdpTransport : ITransport
 			};
 			lane.InFlight[seq] = sent;
 			lane.PendingBytes += chunkLen;
-			SendRaw(frame, _remoteEp);
+			SendRaw(frame, link.Endpoint);
 		}
 		_ = msgFirstSeq;
 	}
@@ -286,23 +282,23 @@ internal sealed class LocalUdpTransport : ITransport
 			return;
 
 		float now = Time.realtimeSinceStartup;
-		if (_connecting && !_connected && now >= _nextConnectPing)
+		if (_connecting != null && now >= _nextConnectPing)
 		{
 			_nextConnectPing = now + ConnectRetryInterval;
-			SendControl(FlagConnect, 0, 0, _remoteEp);
+			SendControl(FlagConnect, 0, 0, _connecting.Endpoint);
 		}
 
 		// Retransmit unacked reliable frames on both lanes.
-		for (int l = 0; l < 2; l++)
+		foreach (Link link in _links.Values)
+		foreach (LaneState lane in link.Lanes)
 		{
-			LaneState lane = _lanes[l];
 			if (lane.InFlight.Count == 0) continue;
 			foreach (SentPacket pkt in lane.InFlight.Values)
 			{
 				if (now - pkt.LastRetryAt >= RetransmitInterval)
 				{
 					pkt.LastRetryAt = now;
-					SendRaw(pkt.Frame, _remoteEp);
+					SendRaw(pkt.Frame, link.Endpoint);
 				}
 			}
 		}
@@ -343,52 +339,43 @@ internal sealed class LocalUdpTransport : ITransport
 		ushort fragIndex = ReadUInt16(data, 6);
 		ushort fragCount = ReadUInt16(data, 8);
 
+		// Each loopback endpoint has independent sequence numbers, ACKs and fragments.
+		Link link = null;
+		foreach (Link candidate in _links.Values)
+		{
+			if (candidate.Endpoint.Equals(sender)) { link = candidate; break; }
+		}
 		if ((flags & FlagConnect) != 0)
 		{
-			if (_listening)
+			if (!_listening || !IPAddress.IsLoopback(sender.Address)) return;
+			if (link != null)
 			{
-				_remoteEp = sender;
-				_remoteSteamId = new CSteamID(GuestSteamId);
 				SendControl(FlagConnectAck, 0, 0, sender);
-				if (!_connected)
-				{
-					_connected = true;
-					_lanes[0].Reset();
-					_lanes[1].Reset();
-					MpLog.Info($"[LocalUdp] accepted local guest from {sender}");
-					OnConnected?.Invoke(_remoteSteamId.m_SteamID);
-					OnPeerConnected?.Invoke(_remoteSteamId);
-				}
+				return;
 			}
+			if (_links.Count >= MaxLinks) return;
+			ulong id = GuestSteamId;
+			while (_links.ContainsKey(id)) id++;
+			link = new Link(id, sender);
+			SendControl(FlagConnectAck, 0, 0, sender);
+			RegisterLink(link);
 			return;
 		}
-
 		if ((flags & FlagConnectAck) != 0)
 		{
-			if (_connecting && !_connected)
-			{
-				_remoteEp = sender;
-				_connecting = false;
-				_connected = true;
-				MpLog.Info($"[LocalUdp] connected to local host at {sender}");
-				OnConnected?.Invoke(_remoteSteamId.m_SteamID);
-				OnPeerConnected?.Invoke(_remoteSteamId);
-			}
+			if (_connecting == null || !_connecting.Endpoint.Equals(sender)) return;
+			link = _connecting;
+			_connecting = null;
+			RegisterLink(link);
 			return;
 		}
+		if (link == null) return;
 
 		if ((flags & FlagClose) != 0)
 		{
-			if (_connected)
-			{
-				_connected = false;
-				_connecting = false;
-				CSteamID peer = _remoteSteamId;
-				_lanes[0].Reset();
-				_lanes[1].Reset();
-				OnDisconnected?.Invoke(peer.m_SteamID, "peer closed the connection");
-				OnPeerDisconnected?.Invoke(peer, "peer closed the connection");
-			}
+			_links.Remove(link.Id.m_SteamID);
+			OnDisconnected?.Invoke(link.Id.m_SteamID, "peer closed the connection");
+			OnPeerDisconnected?.Invoke(link.Id, "peer closed the connection");
 			return;
 		}
 
@@ -396,27 +383,25 @@ internal sealed class LocalUdpTransport : ITransport
 		{
 			if (laneIdx < 2)
 			{
-				LaneState lane = _lanes[laneIdx];
+				LaneState lane = link.Lanes[laneIdx];
 				if (lane.InFlight.TryGetValue(seq, out SentPacket sent))
 				{
 					lane.InFlight.Remove(seq);
 					lane.PendingBytes = Math.Max(0, lane.PendingBytes - sent.PayloadBytes);
 					float sampleMs = Math.Max(1f, (now - sent.SentAt) * 1000f);
-					_rttMs = _rttMs * 0.8f + sampleMs * 0.2f;
+					link.RttMs = link.RttMs * 0.8f + sampleMs * 0.2f;
 				}
 			}
 			return;
 		}
 
-		if (!_connected)
-			return;
 
 		int payloadLen = data.Length - HeaderBytes;
 		if ((flags & FlagReliable) == 0)
 		{
 			byte[] payload = new byte[payloadLen];
 			Buffer.BlockCopy(data, HeaderBytes, payload, 0, payloadLen);
-			DeliverMessage(payload);
+			DeliverMessage(link, payload);
 			return;
 		}
 
@@ -426,7 +411,7 @@ internal sealed class LocalUdpTransport : ITransport
 		// ACK immediately for reliable packet.
 		SendControl(FlagAck, laneIdx, seq, sender);
 
-		LaneState rLane = _lanes[laneIdx];
+		LaneState rLane = link.Lanes[laneIdx];
 		if (seq < rLane.ExpectedRecvSeq || rLane.OutOfOrder.ContainsKey(seq))
 			return;
 
@@ -454,7 +439,7 @@ internal sealed class LocalUdpTransport : ITransport
 			{
 				byte[] msg = new byte[len];
 				Buffer.BlockCopy(ready, 4, msg, 0, len);
-				DeliverMessage(msg);
+				DeliverMessage(link, msg);
 			}
 			else
 			{
@@ -487,18 +472,26 @@ internal sealed class LocalUdpTransport : ITransport
 						Buffer.BlockCopy(part, 0, assembled, pos, part.Length);
 						pos += part.Length;
 					}
-					DeliverMessage(assembled);
+					DeliverMessage(link, assembled);
 				}
 			}
 		}
 	}
 
-	private void DeliverMessage(byte[] payload)
+	private void RegisterLink(Link link)
+	{
+		_links.Add(link.Id.m_SteamID, link);
+		MpLog.Info($"[LocalUdp] connected to {link.Endpoint}");
+		OnConnected?.Invoke(link.Id.m_SteamID);
+		OnPeerConnected?.Invoke(link.Id);
+	}
+
+	private void DeliverMessage(Link link, byte[] payload)
 	{
 		try
 		{
-			OnMessage?.Invoke(_remoteSteamId.m_SteamID, payload, 0, payload.Length);
-			OnPeerMessage?.Invoke(_remoteSteamId, new NetReader(payload, 0, payload.Length));
+			OnMessage?.Invoke(link.Id.m_SteamID, payload, 0, payload.Length);
+			OnPeerMessage?.Invoke(link.Id, new NetReader(payload, 0, payload.Length));
 		}
 		catch (Exception ex)
 		{
@@ -543,25 +536,26 @@ internal sealed class LocalUdpTransport : ITransport
 		}
 	}
 
-	public int SteamPingMs(CSteamID remote) => _connected ? Mathf.RoundToInt(_rttMs) : -1;
-	public int PingMs(ulong peerId) => _connected ? Mathf.RoundToInt(_rttMs) : -1;
-
-	public int PendingReliableBytes(CSteamID remote) => PendingReliableBytes();
-	public int PendingReliableBytes(ulong peerId) => PendingReliableBytes();
+	public int SteamPingMs(CSteamID remote) => PingMs(remote.m_SteamID);
+	public int PingMs(ulong peerId) => _links.TryGetValue(peerId, out var link) ? Mathf.RoundToInt(link.RttMs) : -1;
+	public int PendingReliableBytes(CSteamID remote) => PendingReliableBytes(remote.m_SteamID);
+	public int PendingReliableBytes(ulong peerId) => _links.TryGetValue(peerId, out var link)
+		? (int)Math.Min(int.MaxValue, link.Pending) : int.MaxValue;
 
 	public int PendingReliableBytes()
 	{
-		if (!_connected) return int.MaxValue;
-		long sum = _lanes[0].PendingBytes + _lanes[1].PendingBytes;
-		return sum > int.MaxValue ? int.MaxValue : (int)sum;
+		if (!Connected) return int.MaxValue;
+		long sum = 0;
+		foreach (Link link in _links.Values) sum += link.Pending;
+		return (int)Math.Min(int.MaxValue, sum);
 	}
 
 	public bool TryStatus(CSteamID remote, out SteamNetConnectionRealTimeStatus_t status)
 	{
 		status = default;
-		if (!_connected) return false;
-		status.m_nPing = Mathf.RoundToInt(_rttMs);
-		status.m_cbPendingReliable = PendingReliableBytes();
+		if (!IsConnected(remote)) return false;
+		status.m_nPing = SteamPingMs(remote);
+		status.m_cbPendingReliable = PendingReliableBytes(remote);
 		return true;
 	}
 
@@ -569,27 +563,17 @@ internal sealed class LocalUdpTransport : ITransport
 
 	public void Close(CSteamID remote, string reason)
 	{
-		if (_connected && remote == _remoteSteamId)
-		{
-			SendControl(FlagClose, 0, 0, _remoteEp);
-			_connected = false;
-			_connecting = false;
-			_lanes[0].Reset();
-			_lanes[1].Reset();
-		}
+		if (!_links.TryGetValue(remote.m_SteamID, out Link link)) return;
+		SendControl(FlagClose, 0, 0, link.Endpoint);
+		_links.Remove(remote.m_SteamID);
 	}
 
 	public void Close(string reason)
 	{
-		if (_connected && _remoteEp != null)
-		{
-			SendControl(FlagClose, 0, 0, _remoteEp);
-		}
-		_connected = false;
-		_connecting = false;
+		foreach (Link link in _links.Values) SendControl(FlagClose, 0, 0, link.Endpoint);
+		_links.Clear();
+		_connecting = null;
 		_listening = false;
-		_lanes[0].Reset();
-		_lanes[1].Reset();
 		try
 		{
 			_udp?.Close();

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using COTL_MP_Steam.Core.Math;
+using COTL_MP_Steam.Core.Sync;
 using COTL_MP_Steam.Session;
 using MMBiomeGeneration;
 using MMRoomGeneration;
@@ -165,7 +166,7 @@ internal static class FlightRecorder
 		{
 			var obj = BuildRecordObject(ev, detail, incrementSeq: true);
 			_writer.WriteLine(JsonConvert.SerializeObject(obj, Formatting.None));
-			if (!string.IsNullOrEmpty(ev))
+	if (!string.IsNullOrEmpty(ev))
 				_writer.Flush();
 		}
 		catch (Exception ex)
@@ -207,11 +208,14 @@ internal static class FlightRecorder
 			}
 		}
 
-		RoomBounds2D bounds = TryComputeBounds();
+		// Between ChangeRoom and PlacePlayer the old transform and new collider belong to
+		// different rooms. Record an unknown result until they describe the same space.
+		bool awaitingPlacement = DungeonSync.IsHostTransitioning || DungeonSync.IsGuestTransitioning || BaseRoomSync.Placing;
+		RoomBounds2D bounds = awaitingPlacement ? null : TryComputeBounds();
 		float[] boundsArr = bounds != null && bounds.IsValid
 			? new float[] { Round3(bounds.MinX), Round3(bounds.MinY), Round3(bounds.MaxX), Round3(bounds.MaxY) }
 			: null;
-		bool inBounds = true;
+		bool? inBounds = awaitingPlacement ? null : true;
 		if (local != null && bounds != null && bounds.IsValid)
 		{
 			inBounds = bounds.Contains(new NetVec2(lpos.x, lpos.y), 0f);
@@ -282,6 +286,23 @@ internal static class FlightRecorder
 			["players"] = PlayerFarming.playersCount
 		};
 
+		if (MpSession.IsLocalLoopback)
+		{
+			// Both sandbox processes share the OS clock (Mono Stopwatch is process-relative). Packet arrival is a
+			// poor clock reference when the proxy adds jitter or a scene stalls a frame.
+			rec["loopback_utc"] = DateTime.UtcNow.Ticks / (double)TimeSpan.TicksPerSecond;
+			rec["slot"] = MpSession.LocalSlot;
+			var positions = new float[PartySlots.MaxSupportedPlayers][];
+			for (int i = 0; i < positions.Length; i++)
+			{
+				PlayerFarming player = Slots.ForSlot(i);
+				if (player == null || !player.gameObject.activeInHierarchy) continue;
+				Vector3 pos = player.transform.position;
+				positions[i] = new[] { Round3(pos.x), Round3(pos.y) };
+			}
+			rec["party_pos"] = positions;
+		}
+
 		if (!string.IsNullOrEmpty(ev))
 			rec["ev"] = ev;
 		if (detail != null && detail.Count > 0)
@@ -290,33 +311,7 @@ internal static class FlightRecorder
 		return rec;
 	}
 
-	private static RoomBounds2D TryComputeBounds()
-	{
-		if (GetActiveRoomBounds != null)
-		{
-			RoomBounds2D custom = SafeCall(GetActiveRoomBounds, null);
-			if (custom != null && custom.IsValid)
-				return custom;
-		}
-		try
-		{
-			GenerateRoom gr = GenerateRoom.Instance;
-			if (gr != null && gr.RoomTransform != null)
-			{
-				CompositeCollider2D cc = gr.RoomTransform.GetComponentInChildren<CompositeCollider2D>();
-				if (cc != null)
-				{
-					Bounds b = cc.bounds;
-					if (b.size.x > 0.5f && b.size.y > 0.5f)
-						return new RoomBounds2D(b.min.x, b.min.y, b.max.x, b.max.y);
-				}
-			}
-		}
-		catch
-		{
-		}
-		return null;
-	}
+	private static RoomBounds2D TryComputeBounds() => SafeCall(GetActiveRoomBounds, null);
 
 	private static (int enemies, int bosses, int orphans) CountFallbackEnemies()
 	{

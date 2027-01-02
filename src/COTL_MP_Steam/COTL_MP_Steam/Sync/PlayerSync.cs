@@ -17,6 +17,7 @@ internal static class PlayerSync
 	private const float MaxWalkOrderSeconds = 4f;
 
 	private static float _nextSnapshot;
+	private static float _nextPartyCheck;
 	private static uint _sendSeq;
 	private static Vector3 _lastSentPos;
 	private static double _lastSentTime;
@@ -38,16 +39,9 @@ internal static class PlayerSync
 	private static uint? _sentWalkEpoch;
 	private static uint _walkGeneration;
 
-	private static bool _hasBufferedSnapshot;
-	private static SnapshotSample _bufferedSample;
-	private static EquipmentType _bufferedWeapon;
-	private static int _bufferedWeaponLevel;
-	private static EquipmentType _bufferedCurse;
-	private static int _bufferedCurseLevel;
-	private static bool _bufferedInvincible;
-	private static bool _bufferedUntouchable;
-	private static float _bufferedAmmo;
-	private static byte _bufferedSlot;
+	private static readonly (SnapshotSample sample, EquipmentType weapon, int weaponLevel,
+		EquipmentType curse, int curseLevel, bool invincible, bool untouchable, float ammo)?[]
+		Buffered = new (SnapshotSample, EquipmentType, int, EquipmentType, int, bool, bool, float)?[PartySlots.MaxSupportedPlayers];
 
 	public static void Register()
 	{
@@ -79,41 +73,25 @@ internal static class PlayerSync
 	public static void ResetRemoteForRoom(uint roomEpoch, Vector3 position)
 	{
 		_hasLastSent = false;
-		if (_hasBufferedSnapshot && _bufferedSample.RoomEpoch != roomEpoch)
+		foreach (PlayerFarming remote in Slots.RemotePlayers())
 		{
-			_hasBufferedSnapshot = false;
+			PlayerPuppet puppet = remote.GetComponent<PlayerPuppet>() ?? PlayerPuppet.Attach(remote);
+			puppet.ResetForRoom(roomEpoch, position);
 		}
-		PlayerFarming remote = Slots.Remote;
-		if (remote == null)
-		{
-			return;
-		}
-		PlayerPuppet puppet = remote.GetComponent<PlayerPuppet>() ?? PlayerPuppet.Attach(remote);
-		puppet.ResetForRoom(roomEpoch, position);
 	}
 
 	public static void FlushBufferedSnapshot()
 	{
-		if (!_hasBufferedSnapshot)
+		for (byte slot = 0; slot < Buffered.Length; slot++)
 		{
-			return;
+			if (!Buffered[slot].HasValue) continue;
+			var entry = Buffered[slot].Value;
+			if (entry.sample.RoomEpoch > MpSession.RoomEpoch) continue;
+			Buffered[slot] = null;
+			if (entry.sample.RoomEpoch == MpSession.RoomEpoch)
+				ApplySnapshotToRemote(entry.sample, entry.weapon, entry.weaponLevel, entry.curse,
+					entry.curseLevel, entry.invincible, entry.untouchable, entry.ammo, slot);
 		}
-		if (_bufferedSample.RoomEpoch != MpSession.RoomEpoch)
-		{
-			_hasBufferedSnapshot = false;
-			return;
-		}
-		_hasBufferedSnapshot = false;
-		ApplySnapshotToRemote(
-			_bufferedSample,
-			_bufferedWeapon,
-			_bufferedWeaponLevel,
-			_bufferedCurse,
-			_bufferedCurseLevel,
-			_bufferedInvincible,
-			_bufferedUntouchable,
-			_bufferedAmmo,
-			_bufferedSlot);
 	}
 
 	private static IEnumerator ReportLocalPlayer()
@@ -139,9 +117,17 @@ internal static class PlayerSync
 		{
 			return;
 		}
+		// The roster can arrive in the main menu, before the vanilla goat exists.
+		if (MpSession.IsClient && !MMTransition.IsPlaying && Slots.InPlayableScene &&
+			PlayerFarming.playersCount >= 2 && PlayerFarming.playersCount < PartySync.Layout.LocalByNet.Count &&
+			Time.unscaledTime >= _nextPartyCheck)
+		{
+			_nextPartyCheck = Time.unscaledTime + 2f;
+			Slots.EnsureRemoteSlot();
+		}
 		// With 2-4 players the "remote" side is a set of puppets, not one character.
 		List<PlayerFarming> remotes = Slots.RemotePlayers();
-		for (int r = 0; r < remotes.Count; r++)
+		for (int r = 0; r < remotes.Count && r < _puppetOwners.Length; r++)
 		{
 			PlayerFarming remote = remotes[r];
 			if (remote == _puppetOwners[r])
@@ -193,7 +179,7 @@ internal static class PlayerSync
 			return;
 		}
 		// Never broadcast mid-transition / mid-PlacePlayer positions (prevents stale previous-room leaks).
-		if (MMTransition.IsPlaying || DungeonSync.InPlacePlayer || BaseRoomSync.InPositionPlayer || DungeonSync.IsGuestTransitioning || DungeonSync.IsHostTransitioning)
+		if (SceneSync.HasPending || BaseRoomSync.Placing || MMTransition.IsPlaying || DungeonSync.InPlacePlayer || BaseRoomSync.InPositionPlayer || DungeonSync.IsGuestTransitioning || DungeonSync.IsHostTransitioning)
 		{
 			return;
 		}
@@ -253,7 +239,7 @@ internal static class PlayerSync
 		if (_hasLastSent)
 		{
 			double dt = now - _lastSentTime;
-			if (dt >= 0.005 && dt <= 0.5)
+			if (dt >= SnapshotInterval * 0.75 && dt <= 0.5)
 			{
 				vel = new Vector2((float)((pos.x - _lastSentPos.x) / dt), (float)((pos.y - _lastSentPos.y) / dt));
 			}
@@ -265,7 +251,7 @@ internal static class PlayerSync
 		float magSq = vel.sqrMagnitude;
 		if (magSq > 324f) // 18 u/s cap
 		{
-			vel = vel.normalized * 18f;
+			vel = Vector2.zero; // A teleport or a timing spike is not predictive motion.
 		}
 		return vel;
 	}
@@ -316,11 +302,14 @@ internal static class PlayerSync
 		return faithAmmo.Ammo;
 	}
 
-	private static void OnSnapshot(RemotePeer peer, NetReader reader)
+	private static void OnSnapshot(RemotePeer peer, NetReader reader, byte? relayed = null)
 	{
 		uint seq = reader.ReadUInt();
 		uint roomEpoch = reader.ReadUInt();
-		byte senderSlot = reader.ReadByte();
+		byte senderSlot = relayed ?? reader.ReadByte();
+		if (senderSlot >= Buffered.Length || senderSlot == MpSession.LocalSlot ||
+			(MpSession.IsHost && senderSlot != peer.Slot) ||
+			(MpSession.IsClient && (relayed.HasValue ? senderSlot == 0 : senderSlot != 0))) return;
 		double senderTime = reader.ReadDouble();
 		Vector3 position = reader.ReadVector3();
 		Vector2 velocity = reader.ReadVector2();
@@ -334,7 +323,7 @@ internal static class PlayerSync
 		bool invincible = reader.ReadBool();
 		bool untouchable = reader.ReadBool();
 		float ammo = reader.ReadFloat();
-		byte routedSlot = MpSession.IsHost ? senderSlot : HostSendsSlot(senderSlot);
+
 
 		var sample = new SnapshotSample(
 			seq,
@@ -347,20 +336,14 @@ internal static class PlayerSync
 			stateByte,
 			hasExplicitVelocity: true);
 
+		if (SceneSync.HasPending || BaseRoomSync.Placing) return;
 		if (MpSession.IsClient && (DungeonSync.IsGuestTransitioning || MMTransition.IsPlaying))
 		{
-			if (DungeonSync.ShouldBufferSnapshot(roomEpoch))
+			var prior = Buffered[senderSlot];
+			if (DungeonSync.ShouldBufferSnapshot(roomEpoch) &&
+				(!prior.HasValue || prior.Value.sample.RoomEpoch != roomEpoch || SnapshotSmoother.IsNewerSeq(seq, prior.Value.sample.Seq)))
 			{
-				_hasBufferedSnapshot = true;
-				_bufferedSample = sample;
-				_bufferedWeapon = weapon;
-				_bufferedWeaponLevel = weaponLevel;
-				_bufferedCurse = curse;
-				_bufferedCurseLevel = curseLevel;
-				_bufferedInvincible = invincible;
-				_bufferedUntouchable = untouchable;
-				_bufferedAmmo = ammo;
-				_bufferedSlot = routedSlot;
+				Buffered[senderSlot] = (sample, weapon, weaponLevel, curse, curseLevel, invincible, untouchable, ammo);
 			}
 			return;
 		}
@@ -393,63 +376,12 @@ internal static class PlayerSync
 			});
 		}
 
-		ApplySnapshotToRemote(sample, weapon, weaponLevel, curse, curseLevel, invincible, untouchable, ammo, routedSlot);
-	}
-
-	private static byte HostSendsSlot(byte senderSlot)
-	{
-		// A client only ever receives the host's own lamb here (slot 0).
-		return senderSlot;
-	}
-
-	// Host relays a guest's animation to the other guests.
-	private static void RelayAnimation(RemotePeer from, byte senderSlot, string animation, bool loop)
-	{
-		if (!MpSession.IsHost || !MpSession.Connected || from == null)
-		{
-			return;
-		}
-		MpSession.SendExcept(from, MsgId.PlayerAnimationRelayed, (NetWriter w) =>
-		{
-			w.WriteByte(senderSlot);
-			w.WriteString(animation);
-			w.WriteBool(loop);
-		}, reliable: true);
+		ApplySnapshotToRemote(sample, weapon, weaponLevel, curse, curseLevel, invincible, untouchable, ammo, senderSlot);
 	}
 
 	private static void OnAnimationRelayed(NetReader reader)
 	{
-		byte fromSlot = reader.ReadByte();
-		string animation = reader.ReadString();
-		bool loop = reader.ReadBool();
-		if (!MpSession.IsClient || fromSlot == 0)
-		{
-			return;
-		}
-		PlayerFarming remote = ResolveRemoteCharacter(fromSlot);
-		if (remote == null)
-		{
-			return;
-		}
-		Replaying = true;
-		try
-		{
-			StateMachine state = remote.state;
-			if (state != null)
-			{
-				state.LockStateChanges = false;
-			}
-			remote.CustomAnimation(animation, loop);
-			if (state != null)
-			{
-				state.LockStateChanges = true;
-			}
-			VisualSync.PlayEmoteSound(remote, animation);
-		}
-		finally
-		{
-			Replaying = false;
-		}
+		if (MpSession.IsClient) OnAnimation(null, reader, relayed: true);
 	}
 
 	// Host relays a guest's snapshot to the other guests under the guest's slot.
@@ -468,60 +400,13 @@ internal static class PlayerSync
 
 	private static void OnSnapshotRelayed(NetReader reader)
 	{
-		byte fromSlot = reader.ReadByte();
-		uint seq = reader.ReadUInt();
-		uint roomEpoch = reader.ReadUInt();
-		double senderTime = reader.ReadDouble();
-		Vector3 position = reader.ReadVector3();
-		Vector2 velocity = reader.ReadVector2();
-		float facing = reader.ReadFloat();
-		float look = reader.ReadFloat();
-		byte stateByte = reader.ReadByte();
-		EquipmentType weapon = (EquipmentType)reader.ReadInt();
-		int weaponLevel = reader.ReadInt();
-		EquipmentType curse = (EquipmentType)reader.ReadInt();
-		int curseLevel = reader.ReadInt();
-		bool invincible = reader.ReadBool();
-		bool untouchable = reader.ReadBool();
-		float ammo = reader.ReadFloat();
-		if (!MpSession.IsClient || fromSlot == 0)
-		{
-			return;
-		}
-		if (roomEpoch != 0u && roomEpoch != MpSession.RoomEpoch)
-		{
-			return;
-		}
-		var sample = new SnapshotSample(seq, roomEpoch, senderTime,
-			new NetVec3(position.x, position.y, position.z), new NetVec2(velocity.x, velocity.y),
-			facing, look, stateByte, hasExplicitVelocity: true);
-		ApplySnapshotToRemote(sample, weapon, weaponLevel, curse, curseLevel, invincible, untouchable, ammo, fromSlot);
+		if (MpSession.IsClient) OnSnapshot(null, reader, reader.ReadByte());
 	}
 
 	private static PlayerFarming ResolveRemoteCharacter(byte netSlot)
 	{
-		if (MpSession.IsHost)
-		{
-			// On the host playerID is the host-assigned slot for every character.
-			PlayerFarming byId = Slots.ForSlot(netSlot);
-			return byId != null && byId != Slots.Local ? byId : null;
-		}
-		int localIndex = PartySync.Layout.LocalIndexFor(netSlot);
-		if (localIndex < 0)
-		{
-			return Slots.Remote;
-		}
-		List<PlayerFarming> players = PlayerFarming.players;
-		if (players == null || localIndex >= players.Count)
-		{
-			return Slots.Remote;
-		}
-		PlayerFarming candidate = players[localIndex];
-		if (candidate == null || candidate == Slots.Local)
-		{
-			return Slots.Remote;
-		}
-		return candidate;
+		PlayerFarming candidate = Slots.ForSlot(netSlot);
+		return Slots.IsRemote(candidate) ? candidate : null;
 	}
 
 	private static void ApplySnapshotToRemote(
@@ -535,7 +420,7 @@ internal static class PlayerSync
 		float ammo,
 		byte senderSlot)
 	{
-		PlayerFarming remote = ResolveRemoteCharacter(senderSlot) ?? Slots.Remote;
+		PlayerFarming remote = ResolveRemoteCharacter(senderSlot);
 		if (remote == null)
 		{
 			return;
@@ -609,43 +494,49 @@ internal static class PlayerSync
 			MpSession.Send(MsgId.PlayerAnimation, (NetWriter w) =>
 			{
 				w.WriteByte(senderSlot);
+				w.WriteUInt(MpSession.RoomEpoch);
+				w.WriteUInt(_sendSeq);
 				w.WriteString(animation);
 				w.WriteBool(loop);
 			}, reliable: true);
 		}
 	}
 
-	private static void OnAnimation(RemotePeer peer, NetReader reader)
+	private static void OnAnimation(RemotePeer peer, NetReader reader, bool relayed = false)
 	{
-		byte senderSlot = reader.ReadByte();
+		byte slot = reader.ReadByte();
+		uint epoch = reader.ReadUInt();
+		uint seq = reader.ReadUInt();
+		if (epoch != MpSession.RoomEpoch || SceneSync.HasPending || slot == MpSession.LocalSlot ||
+			(MpSession.IsHost && peer.Slot != slot) || (MpSession.IsClient && relayed != (slot != 0))) return;
 		string animation = reader.ReadString();
 		bool loop = reader.ReadBool();
-		if (MpSession.IsHost && senderSlot != 0)
+		if (MpSession.IsHost)
 		{
-			RelayAnimation(peer, senderSlot, animation, loop);
+			MpSession.SendExcept(peer, MsgId.PlayerAnimationRelayed, w =>
+			{
+				w.WriteByte(slot);
+				w.WriteUInt(epoch);
+				w.WriteUInt(seq);
+				w.WriteString(animation);
+				w.WriteBool(loop);
+			}, reliable: true);
 		}
-		PlayerFarming remote = ResolveRemoteCharacter(senderSlot) ?? Slots.Remote;
-		if (remote == null)
-		{
-			return;
-		}
+		PlayerFarming remote = ResolveRemoteCharacter(slot);
+		if (remote == null) return;
+		PlayerPuppet puppet = remote.GetComponent<PlayerPuppet>() ?? PlayerPuppet.Attach(remote);
+		if (!puppet.BeginAnimation(seq)) return;
+		StateMachine state = remote.state;
 		Replaying = true;
 		try
 		{
-			StateMachine state = remote.state;
-			if (state != null)
-			{
-				state.LockStateChanges = false;
-			}
+			if (state != null) state.LockStateChanges = false;
 			remote.CustomAnimation(animation, loop);
-			if (state != null)
-			{
-				state.LockStateChanges = true;
-			}
 			VisualSync.PlayEmoteSound(remote, animation);
 		}
 		finally
 		{
+			if (state != null) state.LockStateChanges = true;
 			Replaying = false;
 		}
 	}
@@ -836,9 +727,10 @@ internal static class PlayerSync
 
 	private static void Release()
 	{
-		if (_puppetOwner != null)
+		for (int i = 0; i < _puppetOwners.Length; i++)
 		{
-			PlayerPuppet.Detach(_puppetOwner);
+			if (_puppetOwners[i] != null) PlayerPuppet.Detach(_puppetOwners[i]);
+			_puppetOwners[i] = null;
 		}
 		_puppetOwner = null;
 		_restoreLocalAfterJoin = false;
@@ -848,6 +740,6 @@ internal static class PlayerSync
 		_actionSince = -1f;
 		_sendSeq = 0u;
 		_hasLastSent = false;
-		_hasBufferedSnapshot = false;
+		Array.Clear(Buffered, 0, Buffered.Length);
 	}
 }

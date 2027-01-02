@@ -57,10 +57,20 @@ def load_jsonl(path: str) -> List[Dict[str, Any]]:
 
 def estimate_clock_offset(host: List[Dict[str, Any]], guest: List[Dict[str, Any]]) -> float:
     """
-    Estimate (t_guest - t_host) offset in seconds using paired transition events
+    Estimate (t_guest - t_host) in seconds from the shared loopback clock when
+    available. For separate machines and older traces use paired transition events
     (room_change_sent/recv or base_door_sent/recv keyed by epoch), falling back to
     the first shared-epoch frame or initial timestamp difference.
     """
+    def origin(frames):
+        samples = sorted(float(r["t"]) - r["loopback_utc"] for r in frames
+                         if r.get("loopback_utc") is not None)
+        return samples[len(samples) // 2] if samples else None
+
+    host_origin, guest_origin = origin(host), origin(guest)
+    if host_origin is not None and guest_origin is not None:
+        return guest_origin - host_origin
+
     sent_by_epoch: Dict[int, float] = {}
     for rec in host:
         ev = rec.get("ev")
@@ -550,7 +560,11 @@ def run_self_test() -> int:
     assert analyze_traces([], [])["status"] == "FAIL"
     assert analyze_traces(host_clean, guest_clean[:10] + loading[10:])["status"] == "FAIL"
     assert analyze_traces(host_clean, [dict(r, epoch=3) for r in guest_clean])["status"] == "FAIL"
-    print("ALL OK (12/12 flight_diff self-tests passed)")
+    # A slow fade delivers the event late. Local time alignment must ignore that delay.
+    tx = [dict(t=3, loopback_utc=104, ev="room_change_sent", epoch=2)]
+    rx = [dict(t=2, loopback_utc=105, ev="room_change_recv", epoch=2)]
+    assert estimate_clock_offset(tx, rx) == -2.0
+    print("ALL OK (13/13 flight_diff self-tests passed)")
     return 0
 
 

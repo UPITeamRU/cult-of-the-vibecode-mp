@@ -12,6 +12,8 @@ internal sealed class RemotePeer
 
 	public bool Joined;
 
+	public bool WorldRequested;
+
 	public int RoundTripMs = -1;
 
 	public int SteamPingMs = -1;

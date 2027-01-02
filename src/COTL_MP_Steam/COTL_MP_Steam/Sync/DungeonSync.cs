@@ -76,6 +76,10 @@ internal static class DungeonSync
 	private const float ArrivalWatchSeconds = 20f;
 
 	private static RoomChangeCommand? _activeGuestCmd;
+	private static RoomChangeCommand? _pendingHostSpawn;
+	private static float _guestDeadline;
+	private static bool _changeStarted;
+	private static int _sceneGeneration;
 	private static Vector3 _guestPrevPosBeforePlace;
 	private static float _nextGuestDoorReqAt;
 	private static float _nextGuestDoorPingAt;
@@ -121,6 +125,11 @@ internal static class DungeonSync
 
 	public static void ResetForScene(uint newEpoch)
 	{
+		_sceneGeneration++;
+		_changeStarted = false;
+		_pendingHostSpawn = null;
+		_generated = _waiting = null;
+		_haveSeed = false;
 		Transitions.Reset(default, newEpoch);
 		_activeGuestCmd = null;
 		_completedRoom = false;
@@ -145,20 +154,9 @@ internal static class DungeonSync
 		MpSession.OnTick += Watchdog;
 		MpSession.OnStopped += () =>
 		{
-			_haveSeed = false;
-			_waiting = null;
-			_generated = null;
-			_completedRoom = false;
-			_activeGuestCmd = null;
-			InPlacePlayer = false;
-			ReplayingRoom = false;
-			_lastHostSentFrame = -1;
-			_lastHostSentX = int.MinValue;
-			_lastHostSentY = int.MinValue;
-			_hostAwaitingPlacePlayer = false;
-			_lastGeneratedFloor = -1;
-			Transitions.Reset();
-			RoomRandom.Reset();
+			ResetForScene(1);
+			InPlacePlayer = ReplayingRoom = false;
+			_nextGuestDoorReqAt = _nextGuestDoorPingAt = 0;
 		};
 		FlightRecorder.GetTransitionPhase = () =>
 		{
@@ -169,51 +167,10 @@ internal static class DungeonSync
 			return Transitions.Phase.ToString().ToLowerInvariant();
 		};
 		FlightRecorder.GetActiveRoomBounds = GetActiveRoomBounds;
+		MpSession.OnStopped += WalkableRoom.Reset;
 	}
 
-	public static RoomBounds2D GetActiveRoomBounds()
-	{
-		try
-		{
-			if (GameManager.IsDungeon(PlayerFarming.Location))
-			{
-				GenerateRoom gr = GenerateRoom.Instance;
-				if (gr != null && gr.RoomTransform != null)
-				{
-					CompositeCollider2D cc = gr.RoomTransform.GetComponentInChildren<CompositeCollider2D>();
-					if (cc != null)
-					{
-						Bounds b = cc.bounds;
-						if (b.size.x > 0.5f && b.size.y > 0.5f)
-						{
-							return new RoomBounds2D(b.min.x, b.min.y, b.max.x, b.max.y);
-						}
-					}
-					PolygonCollider2D poly = gr.RoomTransform.GetComponentInChildren<PolygonCollider2D>();
-					if (poly != null)
-					{
-						Bounds b = poly.bounds;
-						if (b.size.x > 0.5f && b.size.y > 0.5f)
-						{
-							return new RoomBounds2D(b.min.x, b.min.y, b.max.x, b.max.y);
-						}
-					}
-				}
-			}
-			else if (PlayerFarming.Location == FollowerLocation.Base && BiomeBaseManager.Instance != null && BiomeBaseManager.Instance.GroundValidationCollider != null)
-			{
-				Bounds b = BiomeBaseManager.Instance.GroundValidationCollider.bounds;
-				if (b.size.x > 0.5f && b.size.y > 0.5f)
-				{
-					return new RoomBounds2D(b.min.x, b.min.y, b.max.x, b.max.y);
-				}
-			}
-		}
-		catch
-		{
-		}
-		return null;
-	}
+	public static RoomBounds2D GetActiveRoomBounds() => WalkableRoom.Current();
 
 	public static bool BeforeGenerate(BiomeGenerator generator, ref IEnumerator routine)
 	{
@@ -290,6 +247,14 @@ internal static class DungeonSync
 	{
 		if (MpSession.IsClient)
 		{
+			if (IsGuestTransitioning)
+			{
+				if (Time.realtimeSinceStartup >= _guestDeadline)
+					CancelPlacement(Transitions.PendingEpoch, "room generation timed out");
+				else if (!_activeGuestCmd.HasValue && !SceneSync.HasPending && !MMTransition.IsPlaying &&
+					BiomeGenerator.Instance != null && Transitions.ActiveCommand.HasValue)
+					StartGuestRoomTransition(Transitions.ActiveCommand.Value);
+			}
 			ReopenIfSealedAfterCompletion();
 			if (_haveSeed && _generated != null && _generated == BiomeGenerator.Instance && Time.realtimeSinceStartup - _seedArrivedAt > AutoRegenerateSeconds)
 			{
@@ -554,26 +519,6 @@ internal static class DungeonSync
 		}
 	}
 
-	public static EntryDirection InferEntryDirection(int prevX, int prevY, int curX, int curY)
-	{
-		int dx = curX - prevX;
-		int dy = curY - prevY;
-		if (dx > 0) return EntryDirection.West;  // Moved East -> enter through West door
-		if (dx < 0) return EntryDirection.East;  // Moved West -> enter through East door
-		if (dy > 0) return EntryDirection.South; // Moved North -> enter through South door
-		if (dy < 0) return EntryDirection.North; // Moved South -> enter through North door
-		return EntryDirection.South;
-	}
-
-	public static (int dx, int dy) StepFromEntryDirection(EntryDirection entryDir) => entryDir switch
-	{
-		EntryDirection.West => (1, 0),
-		EntryDirection.East => (-1, 0),
-		EntryDirection.South => (0, 1),
-		EntryDirection.North => (0, -1),
-		_ => (0, 1)
-	};
-
 	public static void HostRoomChanged(int prevX, int prevY)
 	{
 		if (!MpSession.IsHost || !MpSession.Connected || BiomeGenerator.Instance == null)
@@ -595,7 +540,10 @@ internal static class DungeonSync
 			Transitions.Reset(new RoomCoord(prevX, prevY), MpSession.RoomEpoch);
 		}
 
-		EntryDirection entryDir = InferEntryDirection(prevX, prevY, x, y);
+		bool teleport = BiomeGenerator.Instance.IsTeleporting;
+		bool special = teleport || Math.Abs((long)x - prevX) + Math.Abs((long)y - prevY) != 1;
+		EntryDirection entryDir = teleport ? EntryDirection.Center :
+			RoomTransitionStateMachine.InferEntryDirection(prevX, prevY, x, y);
 		Vector3 hostPos = Slots.Local != null ? Slots.Local.transform.position : Vector3.zero;
 		RoomChangeCommand? maybeCmd = Transitions.BeginHostRoomChange(
 			new RoomCoord(x, y),
@@ -603,7 +551,7 @@ internal static class DungeonSync
 			new NetVec3(hostPos.x, hostPos.y, hostPos.z),
 			new NetVec3(hostPos.x, hostPos.y, hostPos.z),
 			Time.unscaledTime,
-			force: true);
+			force: special && new RoomCoord(x, y) != Transitions.CurrentRoom);
 
 		if (!maybeCmd.HasValue)
 		{
@@ -619,16 +567,28 @@ internal static class DungeonSync
 		uint epoch = maybeCmd.Value.Epoch;
 		MpSession.SetRoomEpoch(epoch);
 
-		byte dirByte = (byte)entryDir;
+		var command = new RoomChangeCommand(epoch, new RoomCoord(x, y), entryDir, default, default,
+			new RoomCoord(prevX, prevY), teleport, special);
+		// A teleport's target is only known after vanilla has placed the host.
+		_pendingHostSpawn = special ? command : null;
+		if (!special) SendRoomChange(command, default);
+	}
+
+	private static void SendRoomChange(RoomChangeCommand cmd, Vector3 hostSpawn)
+	{
+		uint epoch = cmd.Epoch;
+		int x = cmd.Target.X, y = cmd.Target.Y;
 		MpSession.Send(MsgId.RoomChange, (NetWriter w) =>
 		{
 			w.WriteUInt(epoch);
 			w.WriteInt(x);
 			w.WriteInt(y);
-			w.WriteInt(prevX);
-			w.WriteInt(prevY);
-			w.WriteByte(dirByte);
-			w.WriteVector3(hostPos);
+			w.WriteInt(cmd.Previous.X);
+			w.WriteInt(cmd.Previous.Y);
+			w.WriteByte((byte)cmd.EntryDirection);
+			w.WriteBool(cmd.Teleport);
+			w.WriteBool(cmd.HasHostSpawn);
+			if (cmd.HasHostSpawn) w.WriteVector3(hostSpawn);
 		}, reliable: true);
 
 		FlightRecorder.RecordEvent("room_change_sent", new Dictionary<string, object>
@@ -636,7 +596,7 @@ internal static class DungeonSync
 			["epoch"] = epoch,
 			["tx"] = x,
 			["ty"] = y,
-			["dir"] = entryDir.ToString()
+			["dir"] = cmd.EntryDirection.ToString()
 		});
 	}
 
@@ -648,9 +608,11 @@ internal static class DungeonSync
 		int prevX = reader.ReadInt();
 		int prevY = reader.ReadInt();
 		EntryDirection entryDir = (EntryDirection)reader.ReadByte();
-		Vector3 hostSpawn = reader.ReadVector3();
+		bool teleport = reader.ReadBool();
+		bool hasSpawn = reader.ReadBool();
+		NetVec3 hostSpawn = hasSpawn ? reader.ReadNetVec3() : default;
 
-		if (!MpSession.IsClient || BiomeGenerator.Instance == null)
+		if (!MpSession.IsClient || epoch <= MpSession.RoomEpoch)
 		{
 			return;
 		}
@@ -659,20 +621,41 @@ internal static class DungeonSync
 			epoch,
 			new RoomCoord(x, y),
 			entryDir,
-			new NetVec3(hostSpawn.x, hostSpawn.y, hostSpawn.z),
-			new NetVec3(hostSpawn.x, hostSpawn.y, hostSpawn.z));
+			hostSpawn, default, new RoomCoord(prevX, prevY), teleport, hasSpawn);
 
 		if (!Transitions.OnHostRoomChange(cmd, Time.unscaledTime, out RoomChangeCommand toExecute))
 		{
 			return;
 		}
 
-		StartGuestRoomTransition(toExecute, prevX, prevY);
+		_guestDeadline = Time.realtimeSinceStartup + ArrivalWatchSeconds;
+		if (!MMTransition.IsPlaying && !SceneSync.HasPending && BiomeGenerator.Instance != null)
+			StartGuestRoomTransition(toExecute);
 	}
 
-	private static void StartGuestRoomTransition(RoomChangeCommand cmd, int prevX, int prevY)
+	private static void CancelPlacement(uint epoch, string reason)
 	{
+		if (!Transitions.CancelGuestPlacement(epoch, out RoomChangeCommand? next)) return;
+		MpLog.Warn($"cancelled guest room {epoch}: {reason}");
+		bool ownFade = _activeGuestCmd.HasValue;
+		_activeGuestCmd = null;
+		_changeStarted = false;
+		if (next.HasValue) _guestDeadline = Time.realtimeSinceStartup + ArrivalWatchSeconds;
+		if (!ownFade || SceneSync.HasPending) return;
+		MpSession.SetRoomEpoch(Transitions.CurrentEpoch);
+		if (MMTransition.IsPlaying) MMTransition.ResumePlay();
+		if (Slots.Local != null && !MMConversation.isPlaying && UIMenuBase.ActiveMenus.Count == 0)
+		{
+			PlayerFarming.SetCollidersActive(collidersActive: true);
+			PlayerFarming.SetStateForAllPlayers();
+		}
+	}
+
+	private static void StartGuestRoomTransition(RoomChangeCommand cmd)
+	{
+		int generation = _sceneGeneration;
 		_activeGuestCmd = cmd;
+		_changeStarted = false;
 		_completedRoom = false;
 		_completedDoorsDown = false;
 		_reopenAttempts = 0;
@@ -707,34 +690,28 @@ internal static class DungeonSync
 
 		PlayerFarming.SetCollidersActive(collidersActive: false);
 		PlayerFarming.SetStateForAllPlayers(StateMachine.State.InActive);
-		if (!MMTransition.IsPlaying)
-		{
-			MMTransition.Play(MMTransition.TransitionType.ChangeRoom, MMTransition.Effect.BlackFade, MMTransition.NO_SCENE, 0.45f, "", Change);
-		}
-		else
-		{
-			// Do not abort an active fade blindly — execute once ready if already black or cleanly swap.
-			MMTransition.StopCurrentTransition();
-			MMTransition.Play(MMTransition.TransitionType.ChangeRoom, MMTransition.Effect.BlackFade, MMTransition.NO_SCENE, 0.45f, "", Change);
-		}
-
-		if (NetRunner.Instance != null)
-		{
-			NetRunner.Instance.StartCoroutine(ReleaseIfArrivalStalls(cmd.Target.X, cmd.Target.Y, cmd.Epoch));
-		}
+		MMTransition.Play(MMTransition.TransitionType.ChangeRoom, MMTransition.Effect.BlackFade, MMTransition.NO_SCENE, 0.45f, "", Change);
 
 		void Change()
 		{
-			if (BiomeGenerator.Instance == null)
+			if (generation != _sceneGeneration || _activeGuestCmd?.Epoch != cmd.Epoch) return;
+			if (BiomeGenerator.Instance == null || BiomeRoom.GetRoom(cmd.Target.X, cmd.Target.Y) == null)
 			{
+				CancelPlacement(cmd.Epoch, "destination missing");
 				return;
 			}
 			ReplayingRoom = true;
 			try
 			{
-				BiomeGenerator.Instance.PrevCurrentX = prevX;
-				BiomeGenerator.Instance.PrevCurrentY = prevY;
+				_changeStarted = true;
+				BiomeGenerator.Instance.PrevCurrentX = cmd.Previous.X;
+				BiomeGenerator.Instance.PrevCurrentY = cmd.Previous.Y;
+				BiomeGenerator.Instance.IsTeleporting = cmd.Teleport;
 				BiomeGenerator.ChangeRoom(cmd.Target.X, cmd.Target.Y);
+			}
+			catch (Exception ex)
+			{
+				CancelPlacement(cmd.Epoch, ex.Message);
 			}
 			finally
 			{
@@ -760,13 +737,6 @@ internal static class DungeonSync
 
 		if (MpSession.IsClient)
 		{
-			if (_activeGuestCmd.HasValue)
-			{
-				RoomChangeCommand cmd = _activeGuestCmd.Value;
-				var (dx, dy) = StepFromEntryDirection(cmd.EntryDirection);
-				bg.PrevCurrentX = cmd.Target.X - dx;
-				bg.PrevCurrentY = cmd.Target.Y - dy;
-			}
 			// Temporarily point PlayerFarming.Instance to players[0] (Lamb = bg.Player) so
 			// Branch A, B, AND Branch C (which omits ResetMainPlayer!) all read the new door position.
 			if (!SyncMutants.UsePreviousRoomGuestSpawn && PlayerFarming.players != null && PlayerFarming.players.Count > 0 && PlayerFarming.players[0] != null)
@@ -778,10 +748,10 @@ internal static class DungeonSync
 
 	/// <summary>
 	/// Finalizer on BiomeGenerator.PlacePlayer(): restores local player as MainPlayer, resolves
-	/// previous-room-independent in-bounds Guest spawn via SpawnPointResolver + PointWithinIsland,
+	/// previous-room-independent in-bounds Guest spawn via the current floor outline,
 	/// resets remote puppet smoother for the new epoch, prunes remote camera targets, and sends RoomAck.
 	/// </summary>
-	public static void AfterPlacePlayer(BiomeGenerator bg)
+	public static void AfterPlacePlayer(BiomeGenerator bg, bool succeeded)
 	{
 		try
 		{
@@ -793,13 +763,11 @@ internal static class DungeonSync
 			PlayerFarming local = Slots.Local;
 			PlayerFarming remote = Slots.Remote;
 
-			// PlacePlayer starts a vanilla walk on BOTH characters. The puppet cannot
-			// drive its own controller. Complete its entry callback (including Lamb's
-			// combat activation) before snapshots take over, while InPlacePlayer still
-			// suppresses relaying an EndGoTo to the local player on the other peer.
-			if (remote != null && remote.GoToAndStopping)
+			if (!succeeded)
 			{
-				remote.EndGoToAndStop();
+				if (MpSession.IsClient && local != null) PlayerFarming.Instance = local;
+				if (_activeGuestCmd.HasValue) CancelPlacement(_activeGuestCmd.Value.Epoch, "PlacePlayer failed");
+				return;
 			}
 
 			if (MpSession.IsClient)
@@ -809,17 +777,22 @@ internal static class DungeonSync
 					PlayerFarming.Instance = local;
 				}
 
+				if (IsGuestTransitioning && (!_changeStarted || !_activeGuestCmd.HasValue ||
+					_activeGuestCmd.Value.Target != new RoomCoord(bg.CurrentX, bg.CurrentY))) return;
 				RoomChangeCommand cmd = _activeGuestCmd ?? new RoomChangeCommand(
 					MpSession.RoomEpoch,
 					new RoomCoord(bg.CurrentX, bg.CurrentY),
-					InferEntryDirection(bg.PrevCurrentX, bg.PrevCurrentY, bg.CurrentX, bg.CurrentY),
+					RoomTransitionStateMachine.InferEntryDirection(bg.PrevCurrentX, bg.PrevCurrentY, bg.CurrentX, bg.CurrentY),
 					NetVec3.Zero,
 					NetVec3.Zero);
 				_activeGuestCmd = null;
+				_changeStarted = false;
 
 				Vector3 doorAnchor = bg.Player != null
 					? bg.Player.transform.position
 					: (local != null ? local.transform.position : Vector3.zero);
+				if (cmd.HasHostSpawn)
+					doorAnchor = new Vector3(cmd.HostSpawn.X, cmd.HostSpawn.Y, cmd.HostSpawn.Z);
 				RoomBounds2D bounds = GetActiveRoomBounds();
 
 				SpawnResolution res = SpawnPointResolver.ResolveGuestSpawn(
@@ -836,45 +809,7 @@ internal static class DungeonSync
 
 				if (local != null)
 				{
-					// Cancel any OOB vanilla GoToAndStop target (e.g. +4d walk into wall with forcePositionOnTimeout=true).
-					if (local.GoToAndStopping)
-					{
-						Vector3 goTarget = local.forcePositionOnTimeoutTarget;
-						Vector3 safeGoTarget = Slots.ClampToWalkableBounds(goTarget, out bool targetClamped, SpawnPointResolver.DefaultInset);
-						if (targetClamped || (goTarget - resolvedPos).sqrMagnitude > 25f)
-						{
-							local.AbortGoTo();
-							local.transform.position = resolvedPos;
-							if (local.unitObject != null && local.unitObject.rb != null)
-							{
-								local.unitObject.rb.position = resolvedPos;
-							}
-							Vector2 inward = new Vector2(cmd.EntryDirection.InwardVector().X, cmd.EntryDirection.InwardVector().Y);
-							Vector3 shortStep = Slots.ClampToWalkableBounds(resolvedPos + new Vector3(inward.x, inward.y, 0f) * 1.25f, out _, SpawnPointResolver.DefaultInset);
-							local.GoToAndStop(shortStep, null, IdleOnEnd: true, DisableCollider: false, null, 2f, forcePositionOnTimeout: true);
-						}
-						else
-						{
-							local.transform.position = resolvedPos;
-							if (local.unitObject != null && local.unitObject.rb != null)
-							{
-								local.unitObject.rb.position = resolvedPos;
-							}
-						}
-					}
-					else
-					{
-						local.transform.position = resolvedPos;
-						if (local.unitObject != null && local.unitObject.rb != null)
-						{
-							local.unitObject.rb.position = resolvedPos;
-						}
-					}
-				}
-
-				if (remote != null)
-				{
-					PlayerSync.ResetRemoteForRoom(cmd.Epoch, Slots.ClampToWalkableBounds(doorAnchor, out _, 0.5f));
+					PlaceAndRepath(local, resolvedPos);
 				}
 
 				// Snap camera cleanly to local Guest and strip remote CameraBone.
@@ -892,6 +827,7 @@ internal static class DungeonSync
 
 				uint ackEpoch = Transitions.CurrentEpoch;
 				MpSession.SetRoomEpoch(ackEpoch);
+				PlayerSync.ResetRemoteForRoom(ackEpoch, Slots.ClampToWalkableBounds(doorAnchor, out _, 0.5f));
 				int curX = bg.CurrentX;
 				int curY = bg.CurrentY;
 				MpSession.Send(MsgId.RoomAck, (NetWriter w) =>
@@ -918,13 +854,16 @@ internal static class DungeonSync
 					});
 				}
 
-				PlayerSync.FlushBufferedSnapshot();
-
 				if (hasNext && nextCoalesced.HasValue)
 				{
-					RoomChangeCommand next = nextCoalesced.Value;
-					var (ndx, ndy) = StepFromEntryDirection(next.EntryDirection);
-					StartGuestRoomTransition(next, next.Target.X - ndx, next.Target.Y - ndy);
+					// Watchdog starts the next command only after this fade has finished.
+					_guestDeadline = Time.realtimeSinceStartup + ArrivalWatchSeconds;
+				}
+				else
+				{
+					PlayerSync.FlushBufferedSnapshot();
+					if (NetRunner.Instance != null)
+						NetRunner.Instance.StartCoroutine(ReleaseIfArrivalStalls(curX, curY, ackEpoch));
 				}
 			}
 			else if (MpSession.IsHost)
@@ -933,13 +872,11 @@ internal static class DungeonSync
 				if (local != null)
 				{
 					Vector3 clampedHost = Slots.ClampToWalkableBounds(local.transform.position, out bool hostClamped, 0.5f);
-					if (hostClamped)
+					if (hostClamped) PlaceAndRepath(local, clampedHost);
+					if (_pendingHostSpawn.HasValue && _pendingHostSpawn.Value.Epoch == MpSession.RoomEpoch)
 					{
-						local.transform.position = clampedHost;
-						if (local.unitObject != null && local.unitObject.rb != null)
-						{
-							local.unitObject.rb.position = clampedHost;
-						}
+						SendRoomChange(_pendingHostSpawn.Value, clampedHost);
+						_pendingHostSpawn = null;
 					}
 					if (remote != null)
 					{
@@ -1135,6 +1072,21 @@ internal static class DungeonSync
 			["y"] = y,
 			["guest_pos"] = new[] { guestPos.x, guestPos.y }
 		});
+	}
+
+	private static void PlaceAndRepath(PlayerFarming player, Vector3 position)
+	{
+		player.transform.position = position;
+		if (player.unitObject == null) return;
+		if (player.unitObject.rb != null) player.unitObject.rb.position = position;
+		if (!player.GoToAndStopping) return;
+		// givePath refreshes the path from the corrected position without touching EndOfPath,
+		// GoToCallback or AbortGoToCallback (boss heal, tarot and encounter activation).
+		Vector3 target = Slots.ClampToWalkableBounds(player.forcePositionOnTimeoutTarget, out _);
+		if ((target - position).sqrMagnitude > 25f)
+			target = Slots.ClampToWalkableBounds(Vector3.MoveTowards(position, target, 1.25f), out _);
+		player.forcePositionOnTimeoutTarget = target;
+		player.unitObject.givePath(target);
 	}
 
 	private static IEnumerator ReleaseIfArrivalStalls(int x, int y, uint epoch)

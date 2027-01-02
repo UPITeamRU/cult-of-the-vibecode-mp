@@ -15,7 +15,7 @@ internal static class ModdedSaves
 {
 	public static void Register()
 	{
-		MpSession.Register(MsgId.ModSaves, OnModSaves);
+		MpSession.Register(MsgId.ModSaves, SaveHandoff.OnModSaves);
 		SaveAndLoad.OnLoadComplete = (Action)Delegate.Combine(SaveAndLoad.OnLoadComplete, new Action(CheckHandoff));
 	}
 
@@ -98,7 +98,7 @@ internal static class ModdedSaves
 		return type.GetGenericArguments()[0];
 	}
 
-	public static void Send()
+	public static Action<NetWriter> Capture()
 	{
 		List<(string guid, string typeName, bool json, byte[] bytes)> entries = new List<(string, string, bool, byte[])>();
 		foreach (KeyValuePair<string, BaseModdedSaveData> item2 in All())
@@ -128,7 +128,7 @@ internal static class ModdedSaves
 				MpLog.Warn("modded save " + item2.Key + " could not be serialised: " + ex.Message);
 			}
 		}
-		MpSession.Send(MsgId.ModSaves, (NetWriter w) =>
+		return w =>
 		{
 			w.WriteUShort((ushort)entries.Count);
 			foreach (var item3 in entries)
@@ -138,11 +138,10 @@ internal static class ModdedSaves
 				w.WriteBool(item3.json);
 				w.WriteBytes(item3.bytes, 0, item3.bytes.Length);
 			}
-		}, reliable: true);
-		MpLog.Info($"sent {entries.Count} modded save entries");
+		};
 	}
 
-	private static void OnModSaves(NetReader reader)
+	internal static void Apply(NetReader reader)
 	{
 		ushort num = reader.ReadUShort();
 		Dictionary<string, BaseModdedSaveData> dictionary = All();

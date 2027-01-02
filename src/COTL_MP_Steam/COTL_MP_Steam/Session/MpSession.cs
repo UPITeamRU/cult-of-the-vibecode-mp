@@ -392,12 +392,13 @@ internal static class MpSession
 		TutorialSync.Register();
 		Checkpoints.Register();
 		FlightRecorder.Register();
-		ContentSync.OnGuestReady += () =>
+		ContentSync.OnGuestReady += peer =>
 		{
-			if (IsHost && Connected)
+			if (IsHost && Connected && peer.Joined && !peer.WorldRequested)
 			{
+				peer.WorldRequested = true;
 				MpLog.Info("guest has all content; sending the save");
-				SaveHandoff.BeginSend(SceneManager.GetActiveScene().name);
+				SaveHandoff.BeginSend(SceneManager.GetActiveScene().name, recipient: peer);
 			}
 		};
 	}
@@ -759,15 +760,14 @@ internal static class MpSession
 			DlcParity.Write(w);
 			Features.Write(w);
 		}, reliable: true);
-		PartySync.HostRegister(peer, slot);
 		MpLog.Info($"{text3} joined as player slot {slot}");
 		DlcParity.LogSessionDlc(DlcParity.Owned());
 		peer.Joined = true;
 		BecomeConnected(peer);
-		PartySync.BroadcastRoster();
+		PartySync.HostRegister(peer, slot);
 		ApiParity.SendTable();
 		Slots.EnsureRemoteSlot();
-		ContentSync.HostSendManifest();
+		ContentSync.HostSendManifest(peer);
 	}
 
 	private static void BecomeConnected(RemotePeer peer)
@@ -787,8 +787,17 @@ internal static class MpSession
 		}
 	}
 
+	private static bool _stopping;
+
+	private static void Cleanup(Action action)
+	{
+		try { action(); }
+		catch (Exception ex) { MpLog.Error($"session cleanup {action.Method.DeclaringType?.Name}.{action.Method.Name}: {ex}"); }
+	}
+
 	public static void Stop(string reason, bool hostGone = false)
 	{
+		if (_stopping) return;
 		ByeReason bye = PendingByeReason;
 		PendingByeReason = default;
 		bool suppressNextNotice = SuppressNextNotice;
@@ -802,37 +811,43 @@ internal static class MpSession
 		{
 			bye.Code = ByeCode.HostToMenu;
 		}
-		foreach (RemotePeer peer in PeerList)
-		{
-			SendTo(peer, MsgId.Bye, (NetWriter w) =>
-			{
-				w.WriteByte((byte)bye.Code);
-				w.WriteString(bye.Detail ?? "");
-			}, reliable: true);
-		}
-		_transport.Close(reason);
-		SessionEnd end = SessionEnd.Classify(reason, IsHost, PeerName);
+		bool wasHost = IsHost;
+		bool leaveWorld = IsClient && Slots.InPlayableScene;
 		string peerName = PeerName;
-		_lobby.Leave();
-		_inviteWhenReady = false;
-		OnStopped?.Invoke();
-		if (IsHost)
+		SessionEnd end = SessionEnd.Classify(reason, wasHost, peerName);
+		_stopping = true;
+		try
 		{
-			Slots.ReleaseRemoteSlot();
+			foreach (RemotePeer peer in PeerList.ToArray())
+			{
+				Cleanup(() => SendTo(peer, MsgId.Bye, w =>
+				{
+					w.WriteByte((byte)bye.Code);
+					w.WriteString(bye.Detail ?? "");
+				}, reliable: true));
+			}
+			Role = Role.None;
+			State = SessionState.Idle;
+			RoomEpoch = 1u;
+			PeerList.Clear();
+			LocalSlot = 0;
+			ConnectedSince = 0f;
+			_inviteWhenReady = false;
+			Cleanup(Features.Reset);
+			Cleanup(() => _transport.Close(reason));
+			Cleanup(() => _lobby.Leave());
+
+			// One failing module must never strand the remaining subscribers or the guest.
+			Delegate[] stopped = OnStopped?.GetInvocationList();
+			if (stopped != null)
+				foreach (Action subscriber in stopped) Cleanup(subscriber);
+
+			if (wasHost) Cleanup(Slots.ReleaseRemoteSlot);
+			if (leaveWorld) Cleanup(LeaveHostWorld);
+			Cleanup(() => RichPresence.Refresh(_lobby));
+			SessionEnd.Present(end, peerName, suppressNextNotice);
 		}
-		bool num = IsClient && Slots.InPlayableScene;
-		Features.Reset();
-		Role = Role.None;
-		State = SessionState.Idle;
-		RoomEpoch = 1u;
-		PeerList.Clear();
-		LocalSlot = 0;
-		RichPresence.Refresh(_lobby);
-		if (num)
-		{
-			LeaveHostWorld();
-		}
-		SessionEnd.Present(end, peerName, suppressNextNotice);
+		finally { _stopping = false; }
 	}
 
 	private static void LeaveHostWorld()
@@ -931,7 +946,8 @@ internal static class MpSession
 		{
 			if (Handlers.TryGetValue(msgId, out var value))
 			{
-				value(remotePeer, reader);
+				if (!SceneSync.Defer(msgId, remotePeer, reader, value))
+					value(remotePeer, reader);
 			}
 			else
 			{

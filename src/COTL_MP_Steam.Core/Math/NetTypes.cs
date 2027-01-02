@@ -187,6 +187,7 @@ public sealed class RoomBounds2D
     public float MaxX { get; }
     public float MaxY { get; }
     public IReadOnlyList<NetVec2> Polygon { get; }
+    private readonly IReadOnlyList<NetVec2>[] _paths;
 
     public float Width => MaxX - MinX;
     public float Height => MaxY - MinY;
@@ -217,6 +218,7 @@ public sealed class RoomBounds2D
                 if (copy[i].Y > pMaxY) pMaxY = copy[i].Y;
             }
             Polygon = copy;
+            _paths = new IReadOnlyList<NetVec2>[] { copy };
             MinX = pMinX;
             MinY = pMinY;
             MaxX = pMaxX;
@@ -240,6 +242,46 @@ public sealed class RoomBounds2D
         return new RoomBounds2D(0f, 0f, 0f, 0f, polygon);
     }
 
+    // Unity composites may have islands and nested holes, in arbitrary winding order.
+    public static RoomBounds2D FromPaths(IReadOnlyList<NetVec2[]> paths)
+    {
+        if (paths == null || paths.Count == 0)
+            throw new ArgumentException("At least one path is required.", nameof(paths));
+        return paths.Count == 1 ? FromPolygon(paths[0]) : new RoomBounds2D(paths);
+    }
+
+    private RoomBounds2D(IReadOnlyList<NetVec2[]> paths)
+    {
+        _paths = new IReadOnlyList<NetVec2>[paths.Count];
+        MinX = MinY = float.MaxValue;
+        MaxX = MaxY = float.MinValue;
+        for (int i = 0; i < paths.Count; i++)
+        {
+            var path = FromPolygon(paths[i]);
+            _paths[i] = path.Polygon;
+            MinX = MathF.Min(MinX, path.MinX);
+            MinY = MathF.Min(MinY, path.MinY);
+            MaxX = MathF.Max(MaxX, path.MaxX);
+            MaxY = MathF.Max(MaxY, path.MaxY);
+        }
+        Polygon = _paths[0];
+        Center = new NetVec2((MinX + MaxX) / 2, (MinY + MaxY) / 2);
+    }
+
+    private bool InsidePaths(NetVec2 p)
+    {
+        bool inside = false;
+        foreach (var path in _paths) inside ^= PointInPolygon(p, path);
+        return inside;
+    }
+
+    private float EdgeDistance(NetVec2 p)
+    {
+        float distance = float.MaxValue;
+        foreach (var path in _paths) distance = MathF.Min(distance, DistanceToPolygonEdges(p, path));
+        return distance;
+    }
+
     public bool Contains(NetVec3 pos, float inset = 0f) => Contains(pos.XY, inset);
 
     public bool Contains(NetVec2 pos, float inset = 0f)
@@ -257,13 +299,13 @@ public sealed class RoomBounds2D
                 && pos.Y >= MinY + iy - 1e-4f && pos.Y <= MaxY - iy + 1e-4f;
         }
 
-        if (!PointInPolygon(pos, Polygon))
+        if (pos.X < MinX || pos.X > MaxX || pos.Y < MinY || pos.Y > MaxY || !InsidePaths(pos))
             return false;
 
         if (effInset <= 0f)
             return true;
 
-        float edgeDist = DistanceToPolygonEdges(pos, Polygon);
+        float edgeDist = EdgeDistance(pos);
         return edgeDist >= effInset - 1e-4f;
     }
 
@@ -277,7 +319,7 @@ public sealed class RoomBounds2D
     {
         if (!IsValid) return pos;
         if (float.IsNaN(pos.X) || float.IsNaN(pos.Y) || float.IsInfinity(pos.X) || float.IsInfinity(pos.Y))
-            return Center;
+            pos = Center;
 
         float effInset = System.Math.Max(0f, inset);
         if (Polygon == null)
@@ -292,21 +334,31 @@ public sealed class RoomBounds2D
         if (Contains(pos, effInset))
             return pos;
 
-        // First find closest point on polygon boundary (or keep pos if already inside but too close to wall).
-        NetVec2 closestEdge = ClosestPointOnPolygon(pos, Polygon);
-        NetVec2 anchor = PointInPolygon(pos, Polygon) ? pos : closestEdge;
-
-        // Step inward from boundary toward interior (using edge normal + fallback toward safe center).
-        NetVec2 inward = anchor - closestEdge;
-        if (inward.SqrMagnitude < 1e-6f)
-            inward = Center - closestEdge;
-
-        if (inward.SqrMagnitude > 1e-6f)
+        // Search around the nearest boundary first. A ray to the world origin or the
+        // polygon average can cross an unrelated arm of a U-shaped room or a central pit.
+        NetVec2 closestEdge = default;
+        float best = float.MaxValue;
+        foreach (var path in _paths)
         {
-            NetVec2 dir = inward.Normalized;
-            NetVec2 candidate = closestEdge + dir * (effInset + 0.02f);
-            if (Contains(candidate, effInset))
-                return candidate;
+            var edge = ClosestPointOnPolygon(pos, path);
+            float d = NetVec2.SqrDistance(edge, pos);
+            if (d < best) { best = d; closestEdge = edge; }
+        }
+        NetVec2 anchor = InsidePaths(pos) ? pos : closestEdge;
+        float radius = effInset + 0.02f;
+        NetVec2 nearest = default;
+        best = float.MaxValue;
+        for (int ring = 0; ring < 2; ring++)
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                float angle = i * (MathF.PI / 8f);
+                var candidate = closestEdge + new NetVec2(MathF.Cos(angle), MathF.Sin(angle)) * radius;
+                float d = NetVec2.SqrDistance(candidate, pos);
+                if (d < best && Contains(candidate, effInset)) { nearest = candidate; best = d; }
+            }
+            if (best < float.MaxValue) return nearest;
+            radius *= 1.5f;
         }
 
         // Binary-search / march along line from anchor to Center to find closest valid interior point.
@@ -333,7 +385,7 @@ public sealed class RoomBounds2D
 
         // Grid search inside AABB for deepest interior point (handles L-shaped / concave rooms).
         NetVec2 best = Center;
-        float bestDepth = PointInPolygon(Center, Polygon) ? DistanceToPolygonEdges(Center, Polygon) : -1f;
+        float bestDepth = InsidePaths(Center) ? EdgeDistance(Center) : -1f;
         const int steps = 8;
         for (int ix = 1; ix < steps; ix++)
         {
@@ -342,9 +394,9 @@ public sealed class RoomBounds2D
             {
                 float y = MinY + Height * (iy / (float)steps);
                 var p = new NetVec2(x, y);
-                if (!PointInPolygon(p, Polygon))
+                if (!InsidePaths(p))
                     continue;
-                float d = DistanceToPolygonEdges(p, Polygon);
+                float d = EdgeDistance(p);
                 if (d > bestDepth)
                 {
                     bestDepth = d;

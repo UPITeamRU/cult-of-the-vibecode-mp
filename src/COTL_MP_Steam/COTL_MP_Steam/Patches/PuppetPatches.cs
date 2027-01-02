@@ -91,6 +91,25 @@ internal static class PuppetPatches
 		return owner != null && owner.GoToAndStopping;
 	}
 
+	[HarmonyPrefix]
+	[HarmonyPatch(typeof(UnitObject), "DoKnockBack", new[] { typeof(GameObject), typeof(float), typeof(float), typeof(bool) })]
+	private static bool NoPuppetKnockback(UnitObject __instance) => !IsPuppetPart(__instance);
+
+	[HarmonyPrefix]
+	[HarmonyPatch(typeof(UnitObject), "DoKnockBack", new[] { typeof(float), typeof(float), typeof(float), typeof(bool) })]
+	private static bool NoPuppetImpulse(UnitObject __instance) => !IsPuppetPart(__instance);
+
+	[HarmonyPrefix]
+	[HarmonyPatch(typeof(PlayerController), "HitEffects")]
+	private static bool NoPuppetHitMovement(PlayerController __instance, ref System.Collections.IEnumerator __result)
+	{
+		if (!IsPuppetPart(__instance)) return true;
+		__result = Empty();
+		return false;
+	}
+
+	private static System.Collections.IEnumerator Empty() { yield break; }
+
 	[HarmonyPostfix]
 	[HarmonyPatch(typeof(PlayerFarming), "CustomAnimation")]
 	private static void ShareAnimation(PlayerFarming __instance, string Animation, bool Loop)

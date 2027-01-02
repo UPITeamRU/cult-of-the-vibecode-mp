@@ -1,5 +1,7 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
+using COTL_MP_Steam.Core.Sync;
 using COTL_MP_Steam.Api;
 using COTL_MP_Steam.Net;
 using COTL_MP_Steam.Patches;
@@ -39,9 +41,15 @@ internal static class SceneSync
 
 	private static bool _inToShip;
 
-	private static Action _pending;
+	private static readonly SceneHandoff<SaveHandoff.World> Handoff = new();
+	private static readonly Queue<Action> AfterLoad = new();
+	private static Action _seed;
+	private static Action _loadingSeed;
+	private static bool _applying;
+	private static int _requestGeneration;
+	private static int _session;
 
-	public static bool HasPending => _pending != null;
+	public static bool HasPending => Handoff.Pending || _applying;
 
 	private static float _nextGuestSceneReq;
 	private static float _nextGuestScenePing;
@@ -50,11 +58,18 @@ internal static class SceneSync
 	{
 		MpSession.Register(MsgId.SceneChange, OnSceneChange);
 		MpSession.Register(MsgId.SceneRequest, OnSceneRequest);
+		MpSession.OnTick += Tick;
 		MpSession.OnStopped += () =>
 		{
 			_newRunPending = false;
 			_inToShip = false;
-			_pending = null;
+			Handoff.Reset();
+			AfterLoad.Clear();
+			_loadingSeed = _seed = null;
+			_applying = false;
+			_session++;
+			_requestGeneration++;
+			_nextGuestSceneReq = _nextGuestScenePing = 0f;
 		};
 	}
 
@@ -94,7 +109,6 @@ internal static class SceneSync
 		byte kind = (byte)(_inToShip ? 2u : (_newRunPending ? 1u : 0u));
 		int location = (int)_newRunLocation;
 		_newRunPending = false;
-		bool withSave = !SaveHandoff.Sending;
 		int layer = GameManager.CurrentDungeonLayer;
 		int previousLayer = GameManager.PreviousDungeonLayer;
 		bool useAllLayers = GameManager.DungeonUseAllLayers;
@@ -112,21 +126,68 @@ internal static class SceneSync
 			w.WriteBool(useAllLayers);
 			w.WriteInt(floor);
 			w.WriteInt(endless);
-			w.WriteBool(withSave);
 			w.WriteUInt(roomEpoch);
-		}, reliable: true, bulk: withSave); // Keep the scene instruction ahead of SaveEnd on the same ordered lane.
+		}, reliable: true); // Ordered with doors, room changes, seeds and map commands.
 		MpLog.Info($"host is going to {scene} (kind {kind}, epoch {roomEpoch})");
-		if (withSave)
+		SaveHandoff.BeginSend(scene, resync: true);
+	}
+
+	internal static void ReceiveWorld(SaveHandoff.World world)
+	{
+		if (world.Epoch > MpSession.RoomEpoch)
+			Handoff.Receive(world.Epoch, world);
+	}
+
+	internal static bool Defer(MsgId id, RemotePeer peer, NetReader reader, Action<RemotePeer, NetReader> handle)
+	{
+		if (!MpSession.IsClient) return false;
+		switch (id)
 		{
-			SaveHandoff.BeginSend(scene, resync: true);
+		case MsgId.DungeonSeed:
+			// Generation itself unblocks the fade. Release the seed as soon as the world is installed.
+			if (!HasPending) return false;
+			NetReader seed = reader.CopyRemaining();
+			if (_applying && !Handoff.Pending) _loadingSeed = () => handle(peer, seed);
+			else _seed = () => handle(peer, seed);
+			return true;
+		case MsgId.RoomChange:
+			if (DungeonSync.IsGuestTransitioning && !HasPending) return false;
+			goto case MsgId.RoomCompleted;
+		case MsgId.RoomCompleted:
+		case MsgId.BaseRoom:
+		case MsgId.PlayerGoTo:
+		case MsgId.MapSeed:
+		case MsgId.MapNode:
+		case MsgId.MapShow:
+			if (!HasPending && !SaveHandoff.Receiving && !MMTransition.IsPlaying && AfterLoad.Count == 0)
+				return false;
+			if (AfterLoad.Count >= 256)
+			{
+				MpSession.Stop("too many pending scene commands");
+				return true;
+			}
+			NetReader copy = reader.CopyRemaining();
+			AfterLoad.Enqueue(() => handle(peer, copy));
+			return true;
+		default:
+			return false;
 		}
 	}
 
-	public static void RunPending()
+	private static void Tick()
 	{
-		Action pending = _pending;
-		_pending = null;
-		pending?.Invoke();
+		if (!MpSession.IsClient || !MpSession.Connected) return;
+		Handoff.TryStart(MMTransition.IsPlaying || _applying);
+		if (_applying) return;
+		// A second header must not discard the seed required to finish the current fade.
+		Action seed = _loadingSeed;
+		_loadingSeed = null;
+		seed?.Invoke();
+		if (HasPending) return;
+		while (AfterLoad.Count > 0 && !BaseRoomSync.Placing && !MMTransition.IsPlaying && !SaveHandoff.Receiving && !HasPending)
+		{
+			AfterLoad.Dequeue().Invoke();
+		}
 	}
 
 	/// <summary>
@@ -173,7 +234,7 @@ internal static class SceneSync
 
 		if (!pingOnly && (triggerKind == TriggerWorldMap || triggerKind == TriggerToShip) && NetRunner.Instance != null)
 		{
-			NetRunner.Instance.StartCoroutine(WatchGuestTravelFallback(epoch, fromPentagram: triggerKind == TriggerWorldMap));
+			NetRunner.Instance.StartCoroutine(WatchGuestTravelFallback(epoch, ++_requestGeneration, fromPentagram: triggerKind == TriggerWorldMap));
 		}
 	}
 
@@ -224,18 +285,21 @@ internal static class SceneSync
 
 		if (NetRunner.Instance != null)
 		{
-			NetRunner.Instance.StartCoroutine(WatchGuestTravelFallback(epoch, fromPentagram: false));
+			NetRunner.Instance.StartCoroutine(WatchGuestTravelFallback(epoch, ++_requestGeneration, fromPentagram: false));
 		}
 	}
 
-	private static IEnumerator WatchGuestTravelFallback(uint startEpoch, bool fromPentagram)
+	private static IEnumerator WatchGuestTravelFallback(uint startEpoch, int request, bool fromPentagram)
 	{
-		yield return new WaitForSecondsRealtime(2.5f);
+		yield return new WaitForSecondsRealtime(12f);
 		if (!MpSession.IsClient || !MpSession.Connected)
 		{
 			yield break;
 		}
-		if (MpSession.RoomEpoch != startEpoch || MMTransition.IsPlaying || SaveHandoff.Receiving || HasPending)
+		if (request != _requestGeneration || MpSession.RoomEpoch != startEpoch || MMTransition.IsPlaying ||
+			SaveHandoff.Receiving || HasPending || MMConversation.isPlaying || RitualSync.Active ||
+			UIMenuBase.ActiveMenus.Count != 0 || Slots.Local == null || Slots.Local.GoToAndStopping ||
+			Slots.Local.state?.CURRENT_STATE != StateMachine.State.InActive)
 		{
 			yield break;
 		}
@@ -264,7 +328,6 @@ internal static class SceneSync
 					local.state.CURRENT_STATE = StateMachine.State.Idle;
 				}
 			}
-			GameManager.GetInstance()?.OnConversationEnd();
 		}
 		Toasts.Show(Tone.Info, "!", MpSession.PeerName + " is busy; try travelling again");
 	}
@@ -284,12 +347,16 @@ internal static class SceneSync
 		int roomVariant = hasExtra ? reader.ReadInt() : 0;
 		byte extraFlags = hasExtra ? reader.ReadByte() : (byte)0;
 
-		if (!MpSession.IsHost || !MpSession.Connected)
+		if (!MpSession.IsHost || !MpSession.Connected || clientEpoch != MpSession.RoomEpoch)
 		{
 			return;
 		}
 		MenuPatches.PruneStaleMenus(clearForceBlock: false);
-		if (pingOnly || (Plugin.GuestCanTriggerDoors != null && !Plugin.GuestCanTriggerDoors.Value))
+		bool blockedByMenu = UIMenuBase.ActiveMenus.Count > 0 &&
+			!(triggerKind == TriggerAdventureMapNode && UIMenuBase.ActiveMenus.Count == 1 &&
+				UIMenuBase.ActiveMenus[0] is UIAdventureMapOverlayController);
+		if (pingOnly || MMTransition.IsPlaying || RitualSync.Active || ChoiceMenuSync.PeerChoosing ||
+			blockedByMenu || (Plugin.GuestCanTriggerDoors != null && !Plugin.GuestCanTriggerDoors.Value))
 		{
 			string label = !string.IsNullOrEmpty(sceneOrName) ? sceneOrName : location.ToString();
 			Toasts.Show(Tone.Info, "!", $"{MpSession.PeerName} wants to go to {label}");
@@ -318,13 +385,6 @@ internal static class SceneSync
 			}
 			return;
 		}
-		if (MMTransition.IsPlaying || UIMenuBase.ActiveMenus.Count > 0 || RitualSync.Active || ChoiceMenuSync.PeerChoosing)
-		{
-			string label = !string.IsNullOrEmpty(sceneOrName) ? sceneOrName : location.ToString();
-			Toasts.Show(Tone.Info, "!", $"{MpSession.PeerName} wants to go to {label}");
-			return;
-		}
-		_ = clientEpoch;
 
 		try
 		{
@@ -520,92 +580,76 @@ internal static class SceneSync
 		bool useAllLayers = reader.ReadBool();
 		int floor = reader.ReadInt();
 		int endless = reader.ReadInt();
-		bool flag = reader.ReadBool();
-		uint roomEpoch = reader.Remaining >= 4 ? reader.ReadUInt() : MpSession.AdvanceRoomEpoch();
-		if (MpSession.IsClient)
+		uint roomEpoch = reader.ReadUInt();
+		if (!MpSession.IsClient || roomEpoch <= MpSession.RoomEpoch || !Handoff.Announce(roomEpoch, Follow))
+			return;
+
+		_requestGeneration++;
+		AfterLoad.Clear();
+		_seed = null;
+		BaseRoomSync.ClearPending();
+		MpLog.Info($"host is going to {scene}, waiting for world epoch {roomEpoch}");
+
+		void Follow(SaveHandoff.World world)
 		{
-			if (location != (FollowerLocation)num)
+			if (world.Scene != scene || world.Epoch != roomEpoch)
 			{
-				MpLog.Info($"run location {num} on the host is {(int)location} here");
+				MpSession.Stop("scene and save did not match");
+				return;
 			}
+			int session = _session;
+			_loadingSeed = _seed;
+			_seed = null;
+			_applying = true;
 			MpSession.SetRoomEpoch(roomEpoch);
 			DungeonSync.ResetForScene(roomEpoch);
-			BaseRoomSync.ClearPending();
 			HealthSync.ClearPartyWipe();
-			if (flag)
-			{
-				MpLog.Info("host is going to " + scene + "; waiting for the refreshed save first");
-				_pending = Follow;
-			}
-			else
-			{
-				Follow();
-			}
-		}
-		void Follow()
-		{
 			MpLog.Info($"following the host to {scene} (epoch {roomEpoch})");
 			MenuPatches.PruneStaleMenus(clearForceBlock: true);
 			float followDuration = Mathf.Clamp(duration, 0.35f, 0.65f);
 			Replaying = true;
 			try
 			{
-				GameManager.CurrentDungeonLayer = layer;
-				GameManager.PreviousDungeonLayer = previousLayer;
-				GameManager.DungeonUseAllLayers = useAllLayers;
-				GameManager.CurrentDungeonFloor = floor;
-				GameManager.DungeonEndlessLevel = endless;
-				MMTransition.StopCurrentTransition();
-				switch (kind)
+				SetLayers();
+				if (kind == 2)
 				{
-				case 1:
-					MMTransition.Play(type, MMTransition.Effect.BlackFade, scene, followDuration, "", () =>
-					{
-						SaveHandoff.ApplyPendingResync();
-						GameManager.CurrentDungeonLayer = layer;
-						GameManager.PreviousDungeonLayer = previousLayer;
-						GameManager.DungeonUseAllLayers = useAllLayers;
-						GameManager.CurrentDungeonFloor = floor;
-						GameManager.DungeonEndlessLevel = endless;
-						Replaying = true;
-						try
-						{
-							GameManager.NewRun("", InDungeon: false, location);
-						}
-						finally
-						{
-							Replaying = false;
-						}
-						GameManager.CurrentDungeonLayer = layer;
-						GameManager.PreviousDungeonLayer = previousLayer;
-						GameManager.DungeonUseAllLayers = useAllLayers;
-						GameManager.CurrentDungeonFloor = floor;
-						GameManager.DungeonEndlessLevel = endless;
-					});
-					break;
-				case 2:
 					SimulationManager.Pause();
 					PlayerFarming.CleanAllCharacters();
-					MMTransition.Play(MMTransition.TransitionType.ChangeRoomWaitToResume, MMTransition.Effect.BlackFade, scene, followDuration, "", () =>
-					{
-						if (!SaveHandoff.ApplyPendingResync())
-						{
-							DataManager.ResetRunData();
-						}
-					});
-					break;
-				default:
-					MMTransition.Play(type, MMTransition.Effect.BlackFade, scene, followDuration, "", () =>
-					{
-						SaveHandoff.ApplyPendingResync();
-					});
-					break;
+					type = MMTransition.TransitionType.ChangeRoomWaitToResume;
 				}
+				MMTransition.Play(type, MMTransition.Effect.BlackFade, scene, followDuration, "", () =>
+				{
+					if (session != _session || !MpSession.IsClient) return;
+					try
+					{
+						if (!SaveHandoff.ApplyResync(world)) return;
+						SetLayers();
+						if (kind == 1)
+						{
+							Replaying = true;
+							try { GameManager.NewRun("", InDungeon: false, location); }
+							finally { Replaying = false; }
+							SetLayers();
+						}
+					}
+					finally { _applying = false; }
+				});
 			}
-			finally
+			catch (Exception ex)
 			{
-				Replaying = false;
+				MpLog.Error("starting the host's scene transition: " + ex);
+				MpSession.Stop("could not start the host's scene transition", hostGone: true);
 			}
+			finally { Replaying = false; }
+		}
+
+		void SetLayers()
+		{
+			GameManager.CurrentDungeonLayer = layer;
+			GameManager.PreviousDungeonLayer = previousLayer;
+			GameManager.DungeonUseAllLayers = useAllLayers;
+			GameManager.CurrentDungeonFloor = floor;
+			GameManager.DungeonEndlessLevel = endless;
 		}
 	}
 }
