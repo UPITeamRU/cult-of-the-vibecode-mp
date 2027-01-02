@@ -419,10 +419,15 @@ internal static class EffectSync
 
 	public static void GuestNeutersExplosion(GameObject explosion, Health.Team team)
 	{
-		if (MpSession.IsClient && !(explosion == null) && team == Health.Team.Team2)
+		if (explosion == null)
+		{
+			return;
+		}
+		bool mirror = MpSession.IsClient && team == Health.Team.Team2;
+		ExplosionMirror.Bind(explosion, mirror);
+		if (mirror)
 		{
 			Diagnostics.Count("blast-tamed");
-			VisualSync.MarkMirrored(explosion);
 		}
 	}
 }
