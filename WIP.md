@@ -13,7 +13,7 @@
 
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
-| *(свободно)* | — | — | — | — | — |
+| `fix/party-dungeon-ready` | Codex (funma) | `P-P0-04`, `P-P1-09` | DungeonSync, Slots, Presence, NameTag, player rendering, Core, tests, sandbox, protocol | 2027-01-02 | Переход в бой всей группы и отличия игроков |
 
 ## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
 
@@ -125,6 +125,8 @@
 
 ### 6. Расширение онлайн-сессии до 3–4 игроков (`P-*`, задача пользователя)
 
+- [~] `P-P0-04` [P0] Зависание при входе в боевую локацию и отсутствие третьего игрока. Проверить готовность всей группы с таймером.
+- [~] `P-P1-09` [P1] Отличимые облик и ник третьего игрока.
 - [x] `P-P0-01` [P0] Лобби Steam и транспорт допускают только 2 участников: `CreateLobby(FriendsOnly, 2)`, `MaxLinks = 1`, `CreateLobby` в `SteamLobby`, `MaxGuests = 1` в `MpSession`
 - [x] `P-P0-02` [P0] Выдача слотов гостям ограничена слотом 1: `MpSession.FreeSlot()` перебирает только `1..1`, `Slots` знает только `Local`/`Remote`, `Slots.RemoteIndex` всегда 1 или 0
 - [x] `P-P0-03` [P0] `Slots.EnsureRemoteSlot`/`ReleaseRemoteSlot` рассчитаны на одного удалённого игрока и вызывают `CoopManager.SpawnCoopPlayer(1, ...)` / `RemovePlayerFromMenu()` без учёта числа гостей
