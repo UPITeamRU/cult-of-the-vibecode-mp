@@ -134,10 +134,10 @@
 
 ## Новые найденные проблемы
 
-- [x] `P-P1-05` [P1] Сбор подношений в сетевой игре *(ветка `fix/offering-fishing-position`)*
-- [x] `P-P1-06` [P1] Рыбалка и получение улова гостем *(ветка `fix/offering-fishing-position`)*
-- [x] `P-P1-07` [P1] Расхождение позиции второго игрока и его сетевой копии *(ветка `fix/offering-fishing-position`)*
-- [x] `P-P1-08` [P1] Запуск зимнего DLC после подношения грибов у обоих игроков *(ветка `fix/offering-fishing-position`)*
+- [x] `P-P1-05` [P1] Сбор подношений в сетевой игре *(ветка `fix/offering-fishing-position`, `1cbe412`)*
+- [x] `P-P1-06` [P1] Рыбалка и получение улова гостем *(ветка `fix/offering-fishing-position`, `1cbe412`)*
+- [x] `P-P1-07` [P1] Расхождение позиции второго игрока и его сетевой копии *(ветка `fix/offering-fishing-position`, `1cbe412`)*
+- [x] `P-P1-08` [P1] Запуск зимнего DLC после подношения грибов у обоих игроков *(ветка `fix/offering-fishing-position`, `1cbe412`)*
 - [x] `M-P1-07` [P1] Если карта у пентаграммы закрылась без обработчика отмены и перехода в другую сцену, локальный игрок оставался в `CustomAnimation`. Исправлено в `fix/pentagram-return`.
 - [x] `P-P1-04` [P1] При трёх игроках `Interaction_DLCShrine.Update` выбрасывает `IndexOutOfRangeException` каждый кадр на хосте и у обоих гостей (S08). *(ветка `fix/scene-room-sync`)*
 
@@ -153,7 +153,7 @@
 > - **Проверка:** какие команды/тесты/сценарии прогнаны и их результат.
 > ```
 
-### 2027-01-02 — `fix/offering-fishing-position` — Codex + Antigravity (Gemini)
+### 2027-01-02 — `fix/offering-fishing-position` (`1cbe412`) — Codex + Antigravity (Gemini)
 - **Закрытые ID:** `P-P1-05`, `P-P1-06`, `P-P1-07`, `P-P1-08`.
 - **Что изменено:**
   - **Статуи подношений (`P-P1-05`):** `ResourceChestSync`, `InteractSync`, `StructureDataSync` — `Interaction_OfferingShrine` переведён на хост-авторитетный сбор (`CollectResources` с per-peer `RoomActionSequence` и адресным `GuestActionResult`), добавлено обновление визуала `shrine.ShowItem()` при синхронизации `StructureData` на госте.
@@ -171,7 +171,7 @@
   - `MirroredEffectLease.cs`, `VisualSync.cs`, `MirroredEffectPatches.cs`: удалён `VisualSync._mirroringUntil`; синхронные спавны проклятий и гостевых клонов снарядов помечаются внутри `EnterMirrorScope()`, отложенные эффекты (включая `Spell_Fireball_Swarm`) определяются по удалённому владельцу (`IsRemoteOwnedEffect` + перехваты `Projectile.Start` и `SetOwner` для `Projectile`/`Tentacle`/`MortarBomb`/`MegaSlash`/`BlastPush`/`BarrierAbility`). При `ProjectileDisabled`, `OnDisable`/`OnDestroy` (через `MirroredEffectLease`), `OnProjectileGone`, повторной активации и `OnStopped` зеркальная метка снимается и флаги `Projectile` восстанавливаются **и на Хосте, и на Госте**; `HostProjectileTick` дополнительно пропускает `Mirrored`.
   - `MirroredEffectPoolTests.cs`: добавлены xUnit-тесты на отсутствие утечки за пределы scope и 100 циклов переиспользования пула с восстановлением флагов.
 - **Изменения протокола:** нет (`Protocol.Version` остаётся 51).
-- **Проверка:** `.\tools\deploy_mod.ps1 -Build` (Release) — 0 ошибок, 0 предупреждений; xUnit `103/103`; `verify_patches.ps1` — `422/422` статических Harmony-патчей (0 проблем) + статическая проверка `14/14` динамических целей `MirroredEffectPatches` по `Assembly-CSharp.dll`. В живой игре не запускалось.
+- **Проверка:** `.\tools\deploy_mod.ps1 -Build` (Release) — 0 ошибок, 0 предупреждений; xUnit `103/103`; `verify_patches.ps1` — `422/422` статических Harmony-патчей (0 проблем) + статическая проверка `14/14` динамических целей `MirroredEffectPatches` по `Assembly-CSharp.dll`; `flight_diff.py` `13/13`, `udp_chaos_proxy.py` `2/2`. В двухклиентной песочнице с `0` расхождений и `0` ошибок/предупреждений в логах BepInEx пройдены: `S07_EnemyVisibility` (359 сверенных кадров, 4/4 `Enemy Forest Scamp` совпали и восстановились после `HIDE_GUEST_BODY`/`RECYCLE_GUEST_ENEMY`, 8 с стабильности) и `S04_Revive` (360 сверенных кадров, 1 ревайв, `Host HP=2.0`, `Guest HP=2.0`). Реальные Steam-приглашения не проверялись.
 
 ### 2027-01-02 — `fix/enemy-ally-puppets` (`de8b6c2`) — Antigravity (Gemini)
 - **Закрытые ID:** `C-P0-04`, `C-P0-05`, `C-P1-02`, `C-P1-03`.
@@ -181,7 +181,7 @@
   - `EnemyMatchRegistry.cs`, `EnemyMatchRegistryTests.cs`: `ReconcileAll` больше не воскрешает `HiddenAsOrphan`, ограничивает `pass2` радиусом `DefaultPass2MaxRadius = 18f`, требует совпадения `local.IsBoss == host.IsBoss` в `pass1`/`bossFallback`/`pass2`, а `ShouldHideOrphan` согласован с этим условием.
   - `EnemySync.cs`: `OnDied` переведён на общий `ForceKillHealth` с `BreakBlocking: true`, `Health.AttackFlags.ForceKill`, сбросом `StateMachine.State.InActive` и `IsCharmedBuffer`, нейтральным `attacker = health.gameObject`, сохранением предыдущего `HealthSync.Bypass` и откатом `value.Died = false` при `CurrentHP > 0f`.
 - **Изменения протокола:** нет (`Protocol.Version` остаётся 51).
-- **Проверка:** `.\tools\deploy_mod.ps1 -Build` (Release) — 0 ошибок, 0 предупреждений; xUnit `103/103` (включая 3 новых регрессионных теста `EnemyMatchRegistryTests`); `verify_patches.ps1` — `436/436` статических Harmony-патчей (0 проблем) + статическая проверка `121` динамического `OnEnable` и `112` `OnHit` по `Assembly-CSharp.dll`. В живой игре не запускалось (параллельно открыта песочница/ветка Codex).
+- **Проверка:** `.\tools\deploy_mod.ps1 -Build` (Release) — 0 ошибок, 0 предупреждений; xUnit `103/103` (включая 3 новых регрессионных теста `EnemyMatchRegistryTests`); `verify_patches.ps1` — `436/436` статических Harmony-патчей (0 проблем) + статическая проверка `121` динамического `OnEnable` и `112` `OnHit` по `Assembly-CSharp.dll`; `flight_diff.py` `13/13`, `udp_chaos_proxy.py` `2/2`. В двухклиентной песочнице с `0` расхождений и `0` ошибок/предупреждений в логах BepInEx пройдены: `S07_EnemyVisibility` (356 сверенных кадров, 5/5 живых `EnemyChaser`/`EnemyBat` совпали по моделям/скейлу и восстановились после `HIDE_GUEST_BODY`/`RECYCLE_GUEST_ENEMY`, 8 с стабильности) и `S03_DungeonEntry -Chaos` (264 сверенных кадра, RTT 120 мс / 5% потерь, `dropped=265`, `reordered=280`, `duplicated=91`). Реальные Steam-приглашения не проверялись.
 
 ### 2027-01-02 — `fix/pentagram-return` — Codex
 - **Закрытые ID:** `M-P1-07`.
