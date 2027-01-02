@@ -59,6 +59,8 @@ internal static class SceneSync
 		MpSession.Register(MsgId.SceneChange, OnSceneChange);
 		MpSession.Register(MsgId.SceneRequest, OnSceneRequest);
 		MpSession.OnTick += Tick;
+		MpSession.OnTick += PentagramPatches.Tick;
+		MpSession.OnStopped += PentagramPatches.Reset;
 		MpSession.OnStopped += () =>
 		{
 			_newRunPending = false;
@@ -98,6 +100,7 @@ internal static class SceneSync
 			MpSession.Stop("the host returned to the main menu");
 			return;
 		}
+		PentagramPatches.Reset();
 		MpSession.SetJoinable(scene == "Base Biome 1");
 		if (!MpSession.Connected)
 		{
@@ -232,9 +235,10 @@ internal static class SceneSync
 			w.WriteBool(pingOnly);
 		}, reliable: true);
 
-		if (!pingOnly && (triggerKind == TriggerWorldMap || triggerKind == TriggerToShip) && NetRunner.Instance != null)
+		if (!pingOnly && triggerKind == TriggerWorldMap) PentagramPatches.RequestedTravel();
+		if (!pingOnly && triggerKind == TriggerToShip && NetRunner.Instance != null)
 		{
-			NetRunner.Instance.StartCoroutine(WatchGuestTravelFallback(epoch, ++_requestGeneration, fromPentagram: triggerKind == TriggerWorldMap));
+			NetRunner.Instance.StartCoroutine(WatchGuestTravelFallback(epoch, ++_requestGeneration));
 		}
 	}
 
@@ -285,11 +289,11 @@ internal static class SceneSync
 
 		if (NetRunner.Instance != null)
 		{
-			NetRunner.Instance.StartCoroutine(WatchGuestTravelFallback(epoch, ++_requestGeneration, fromPentagram: false));
+			NetRunner.Instance.StartCoroutine(WatchGuestTravelFallback(epoch, ++_requestGeneration));
 		}
 	}
 
-	private static IEnumerator WatchGuestTravelFallback(uint startEpoch, int request, bool fromPentagram)
+	private static IEnumerator WatchGuestTravelFallback(uint startEpoch, int request)
 	{
 		yield return new WaitForSecondsRealtime(12f);
 		if (!MpSession.IsClient || !MpSession.Connected)
@@ -304,31 +308,15 @@ internal static class SceneSync
 			yield break;
 		}
 		// Host was likely busy (in a menu or ritual) and couldn't travel right now; make sure Guest isn't stuck hidden/InActive.
-		if (fromPentagram && Interaction_BaseTeleporter.Instance != null)
+		PlayerFarming local = Slots.Local;
+		if (local.Spine != null)
 		{
-			Interaction_BaseTeleporter.Instance.TeleportIn();
+			MeshRenderer mr = local.Spine.GetComponent<MeshRenderer>();
+			if (mr != null) mr.enabled = true;
+			local.Spine.CustomMaterialOverride?.Clear();
 		}
-		else
-		{
-			PlayerFarming local = Slots.Local;
-			if (local != null)
-			{
-				if (local.Spine != null)
-				{
-					MeshRenderer mr = local.Spine.GetComponent<MeshRenderer>();
-					if (mr != null && !mr.enabled)
-					{
-						mr.enabled = true;
-					}
-					local.Spine.CustomMaterialOverride?.Clear();
-				}
-				if (local.state != null && local.state.CURRENT_STATE == StateMachine.State.InActive)
-				{
-					local.state.LockStateChanges = false;
-					local.state.CURRENT_STATE = StateMachine.State.Idle;
-				}
-			}
-		}
+		local.state.LockStateChanges = false;
+		local.state.CURRENT_STATE = StateMachine.State.Idle;
 		Toasts.Show(Tone.Info, "!", MpSession.PeerName + " is busy; try travelling again");
 	}
 
@@ -585,6 +573,7 @@ internal static class SceneSync
 			return;
 
 		_requestGeneration++;
+		PentagramPatches.Reset();
 		AfterLoad.Clear();
 		_seed = null;
 		BaseRoomSync.ClearPending();

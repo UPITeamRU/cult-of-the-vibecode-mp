@@ -5,6 +5,7 @@ using System.Text;
 using COTL_MP_Steam.Core.Math;
 using COTL_MP_Steam.Core.Sync;
 using COTL_MP_Steam.Session;
+using Lamb.UI;
 using MMBiomeGeneration;
 using MMRoomGeneration;
 using MMTools;
@@ -292,6 +293,10 @@ internal static class FlightRecorder
 			// poor clock reference when the proxy adds jitter or a scene stalls a frame.
 			rec["loopback_utc"] = DateTime.UtcNow.Ticks / (double)TimeSpan.TicksPerSecond;
 			rec["slot"] = MpSession.LocalSlot;
+			rec["world_map"] = UIMenuBase.ActiveMenus?.Exists(menu => menu is UIWorldMapMenuController && menu != null && !menu.IsHiding) == true;
+			rec["state_locked"] = local?.state != null && local.state.LockStateChanges;
+			rec["visible"] = local != null && local.Spine != null && local.Spine.GetComponent<MeshRenderer>()?.enabled == true;
+			rec["time_scale"] = Time.timeScale;
 			var positions = new float[PartySlots.MaxSupportedPlayers][];
 			for (int i = 0; i < positions.Length; i++)
 			{

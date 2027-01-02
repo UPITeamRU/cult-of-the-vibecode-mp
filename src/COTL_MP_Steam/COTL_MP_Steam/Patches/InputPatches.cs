@@ -43,6 +43,10 @@ internal static class InputPatches
 
 	private static bool Blocked(InputSource source, int action, PlayerFarming playerFarming)
 	{
+		if (DevBridge.ScriptedInput && source is RewiredGameplayInputSource)
+		{
+			return true;
+		}
 		if (Slots.IsRemote(playerFarming))
 		{
 			return true;

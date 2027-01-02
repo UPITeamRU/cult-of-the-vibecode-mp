@@ -18,9 +18,9 @@ param(
     [ValidateSet("Release", "Debug")]
     [string]$BuildConfig = "Release",
     [switch]$PrepareOnly,
-    [ValidateSet("S01_HandshakeAndBaseSync","S00_MainMenu","S02_BaseDoors","S03_DungeonEntry","S04_Revive","S05_CultReturn","S06_BaseResources","S07_EnemyVisibility","S08_PartyJoin")]
+    [ValidateSet("S01_HandshakeAndBaseSync","S00_MainMenu","S02_BaseDoors","S03_DungeonEntry","S04_Revive","S05_CultReturn","S06_BaseResources","S07_EnemyVisibility","S08_PartyJoin","S09_PentagramReturn")]
     [string]$Scenario = "S01_HandshakeAndBaseSync",
-    [ValidateRange(3,4)][int]$PartySize = 3,
+    [ValidateRange(2,4)][int]$PartySize = 3,
     [switch]$Chaos,
     [double]$RttMs = 120.0,
     [double]$JitterMs = 25.0,
@@ -318,7 +318,7 @@ function Start-SandboxGuest([string]$guestDir, [int]$GuestPort, [int]$GuestBridg
         "--mp-bind=127.0.0.1:$GuestPort",
         "--mp-peer=127.0.0.1:$guestTargetPort",
         "--mp-save-dir=`"$(Join-Path $guestDir 'saves_root')`"",
-        "--mp-skip-intro",
+        "--mp-skip-intro", $smallSandbox, $scriptedInput,
         "--mp-flight-recorder=`"$(Join-Path $guestDir 'logs')`"",
         "--mp-bridge-port=$GuestBridgePort"
     ) -join " "
@@ -341,6 +341,59 @@ function Test-PartyPositions($states) {
     return $true
 }
 
+function Invoke-PentagramProbe([int]$actor, [string]$action) {
+    $port = $HostBridgePort + $actor
+    $phase = 'opening'
+    $since = Get-Date
+    $stable = $null
+    $state = $null
+    Write-Output "[sandbox] Opening the world map on slot $actor for $action"
+    if (!(Invoke-BridgeCommand $port 'PENTAGRAM_OPEN')) { throw "Cannot start teleporter" }
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 350
+        $views = @()
+        for ($i = 0; $i -lt $PartySize; $i++) {
+            $view = Invoke-BridgeCommand ($HostBridgePort + $i) 'GET_STATE' 3000
+            if (!$view -or !$view.isolated -or !$view.connected -or $view.epoch -ne $expectedEpoch) { throw "Lost isolated peer $i" }
+            $views += $view
+        }
+        $state = $views[$actor]
+        if (((Get-Date) - $since).TotalSeconds -gt 25) {
+            throw "Pentagram $phase timed out for slot $actor, state=$($state.lstate), locked=$($state.state_locked), map=$($state.world_map), visible=$($state.visible), timescale=$($state.time_scale)"
+        }
+        if ($phase -eq 'opening') {
+            if (!$state.world_map) { continue }
+            $phase = 'map'
+            $since = Get-Date
+        } elseif ($phase -eq 'map') {
+            if (!$state.world_map) { throw "World map closed before $action" }
+            if (((Get-Date) - $since).TotalSeconds -lt 2) { continue }
+            if (!(Invoke-BridgeCommand $port $action)) { throw "Cannot close world map" }
+            $phase = 'return'
+            $since = Get-Date
+        } elseif ($state.world_map -or $state.state_locked -or !$state.visible -or !(Test-PartyPositions $views)) {
+            $stable = $null
+        } elseif (!$stable) {
+            $stable = Get-Date
+        } elseif (((Get-Date) - $stable).TotalSeconds -ge 1) {
+            if ($phase -eq 'walk') {
+                $walked = Get-PlanarDistance $state.lpos $before
+                if ($walked -lt 0.75) { throw "Slot $actor failed to move after $action" }
+                Write-Output "[sandbox] $action slot $actor returned visible and unlocked, walked $walked units. All $PartySize clients agree."
+                return
+            }
+            $before = $state.lpos
+            $step = if ($actor -eq 0) { -1.5 } else { 1.5 }
+            $move = [string]::Format([cultureinfo]::InvariantCulture, 'MOVE_TO {0} {1}', ($before[0] + $step), $before[1])
+            if (!(Invoke-BridgeCommand $port $move)) { throw "Cannot walk after return" }
+            $phase = 'walk'
+            $since = Get-Date
+            $stable = $null
+        }
+    }
+    throw "Timed out in pentagram check ($phase)"
+}
+
 $slotLock = $null
 $spawnedPids = New-Object System.Collections.Generic.List[int]
 
@@ -349,7 +402,10 @@ try {
         throw "Game executable not found under GameDir: $GameDir"
     }
 
-    $partyTest = $Scenario -eq 'S08_PartyJoin'
+    $partyTest = $Scenario -in 'S08_PartyJoin','S09_PentagramReturn'
+    $scriptedInput = if (!$KeepRunning) { '--mp-scripted-input' } else { '' }
+    $smallSandbox = if ($partyTest -and $PartySize -eq 4) { '--mp-small-sandbox' } else { '' }
+    if ($Scenario -eq 'S09_PentagramReturn' -and $SaveFixtureDir) { throw "S09 requires a disposable quick-start world" }
     if ($partyTest -and $Chaos) { throw "The UDP chaos proxy supports only one guest." }
     Acquire-SlotLock
 
@@ -421,7 +477,7 @@ try {
         "--mp-bind=127.0.0.1:$HostPort",
         "--mp-peer=127.0.0.1:$hostTargetPort",
         "--mp-save-dir=`"$(Join-Path $hostDir 'saves_root')`"",
-        "--mp-skip-intro",
+        "--mp-skip-intro", $smallSandbox, $scriptedInput,
         "--mp-flight-recorder=`"$(Join-Path $hostDir 'logs')`"",
         "--mp-bridge-port=$HostBridgePort"
     ) -join " "
@@ -437,6 +493,7 @@ try {
 
     # Poll DevBridge readiness & crash detection until timeout
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $portalChecked = $false
     $stage = "menus"
     $stableSince = $null
     $lastStatus = ""
@@ -508,7 +565,10 @@ try {
                 $stableSince = $null
                 if ($stage -eq 'party') {
                     $origin = $last.lpos
-                    $move = [string]::Format([cultureinfo]::InvariantCulture, 'MOVE_TO {0} {1}', ($origin[0] - 1.5), $origin[1])
+                    # Give the third guest its own destination so two swapped puppets cannot pass.
+                    $x = if ($slot -eq 3) { $origin[0] } else { $origin[0] - 1.5 }
+                    $y = if ($slot -eq 3) { $origin[1] - 1.5 } else { $origin[1] }
+                    $move = [string]::Format([cultureinfo]::InvariantCulture, 'MOVE_TO {0} {1}', $x, $y)
                     if (!(Invoke-BridgeCommand $port $move)) { throw "Guest $slot move failed" }
                     $stage = 'partyWalk'
                 } else {
@@ -555,7 +615,7 @@ try {
                         if ($distance -lt 0.75) { throw "Guest did not move ($distance)" }
                         Write-Output "[sandbox] Guest walked $distance units, both peers agree on both positions within 0.25 units"
                         if ($partyTest) {
-                            $stage = 'nextGuest'
+                            $stage = if ($PartySize -gt 2) { 'nextGuest' } else { 'passed' }
                         } elseif ($Scenario -eq 'S06_BaseResources') {
                             $fixture = Invoke-BridgeCommand $HostBridgePort 'BASE_FIXTURE' 8000
                             $ids = "$($fixture.id) $($fixture.follower)"
@@ -713,6 +773,12 @@ try {
                     $stage = 'passed'
                 }
             } else { $stableSince = $null }
+        }
+        if ($stage -eq "passed" -and $Scenario -eq 'S09_PentagramReturn' -and !$portalChecked) {
+            Invoke-PentagramProbe 0 'PENTAGRAM_HIDE'
+            Invoke-PentagramProbe 0 'PENTAGRAM_CANCEL'
+            Invoke-PentagramProbe ($PartySize - 1) 'PENTAGRAM_HIDE'
+            $portalChecked = $true
         }
         if ($stage -eq "passed" -and !$KeepRunning) { break }
         Start-Sleep -Milliseconds 500

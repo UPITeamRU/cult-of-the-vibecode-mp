@@ -63,6 +63,7 @@ internal static class DevBridge
 	}
 
 	public static bool Enabled => _port > 0 && _port <= 65535;
+	internal static bool ScriptedInput { get; private set; }
 
 	public static void Start()
 	{
@@ -70,6 +71,17 @@ internal static class DevBridge
 			return;
 		try
 		{
+			bool isolated = MpSession.IsLocalLoopback && DevSandboxPatches.HasIsolatedStorage;
+			var args = Environment.GetCommandLineArgs();
+			ScriptedInput = isolated && Array.IndexOf(args, "--mp-scripted-input") >= 0;
+			if (isolated && Array.IndexOf(args, "--mp-small-sandbox") >= 0)
+			{
+				// Limit resource use when four complete Unity instances share one PC.
+				QualitySettings.globalTextureMipmapLimit = 1;
+				QualitySettings.vSyncCount = 0;
+				Application.targetFrameRate = 40;
+				MpLog.Info("[DevBridge] reduced texture resolution for the four-client sandbox");
+			}
 			_listener = new TcpListener(IPAddress.Loopback, _port);
 			_listener.Start();
 			_running = true;
@@ -83,6 +95,7 @@ internal static class DevBridge
 		}
 		catch (Exception ex)
 		{
+			ScriptedInput = false;
 			MpLog.Warn($"[DevBridge] failed to bind 127.0.0.1:{_port}: {ex.Message}");
 			_running = false;
 		}
@@ -90,7 +103,7 @@ internal static class DevBridge
 
 	public static void Shutdown()
 	{
-		_running = false;
+		_running = ScriptedInput = false;
 		try { _listener?.Stop(); } catch { }
 		_listener = null;
 	}
@@ -180,6 +193,29 @@ internal static class DevBridge
 		{
 			case "GET_STATE":
 				return FlightRecorder.BuildStateJson();
+
+			case "PENTAGRAM_OPEN":
+			case "PENTAGRAM_CANCEL":
+			case "PENTAGRAM_HIDE":
+			{
+				if (!MpSession.IsLocalLoopback || !DevSandboxPatches.HasIsolatedStorage || !MpSession.Connected ||
+					!DataManager.Instance.DisableSaving || PlayerFarming.Location != FollowerLocation.Base ||
+					MMTransition.IsPlaying || Slots.Local?.state == null)
+					return "{\"ok\":false,\"error\":\"isolated_base_required\"}";
+				if (verb == "PENTAGRAM_OPEN")
+				{
+					var portal = Interaction_BaseTeleporter.Instance;
+					if (portal == null || !portal.isActiveAndEnabled || Slots.Local.state.CURRENT_STATE != StateMachine.State.Idle)
+						return "{\"ok\":false,\"error\":\"teleporter_not_ready\"}";
+					portal.OnInteract(Slots.Local.state);
+					return "{\"ok\":true}";
+				}
+				var map = UnityEngine.Object.FindObjectOfType<UIWorldMapMenuController>();
+				if (map == null || map.IsHiding) return "{\"ok\":false,\"error\":\"map_not_open\"}";
+				if (verb == "PENTAGRAM_CANCEL") map.OnCancelButtonInput();
+				else map.Hide(immediate: true);
+				return "{\"ok\":true}";
+			}
 
 			case "HOST_LOCAL":
 				if (!MpSession.IsLocalLoopback || !Slots.InPlayableScene || !MpSession.HostAtBase)

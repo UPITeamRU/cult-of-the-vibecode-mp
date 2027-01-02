@@ -1,17 +1,17 @@
 # COTL-COOP
 
-Мод для совместной игры в Cult of the Lamb по сети: хост и до трёх гостей (2–4 игрока). Версия этой ветки **0.2.1**, сетевой протокол **51**. Проект основан на восстановленном из DLL коде COTL MP Steam 0.1.0 (InfernoDragon0).
+Мод для совместной игры в Cult of the Lamb по сети: хост и до трёх гостей (2–4 игрока). Версия **0.2.1**, сетевой протокол **51**. Проект основан на восстановленном из DLL коде COTL MP Steam 0.1.0 (InfernoDragon0).
 
 У всех игроков должны совпадать версии игры, COTL_API и обеих DLL мода. Сборки с протоколами 49 и 50 несовместимы с этой версией.
 
 ## Скачивание
 
-Для протокола 51 соберите `local/release/COTL-COOP-protocol51.zip` командой `./tools/deploy_mod.ps1 -Build -Package`. Сборка `COTL-COOP-protocol50.zip` в [Releases](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/releases) относится к версии 0.2.0.
+Для версии 0.2.1 нужен архив `COTL-COOP-protocol51.zip`. Его можно найти в [GitHub Releases](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/releases) или собрать локально командой `./tools/deploy_mod.ps1 -Build -Package`.
 
 ## Начало работы
 
 ```powershell
-git clone --branch fix/scene-room-sync https://github.com/UPITeamRU/cult-of-the-vibecode-mp.git
+git clone https://github.com/UPITeamRU/cult-of-the-vibecode-mp.git
 cd cult-of-the-vibecode-mp
 dotnet test tests/COTL_MP_Steam.Tests/COTL_MP_Steam.Tests.csproj -c Release
 ```
@@ -28,7 +28,7 @@ dotnet test tests/COTL_MP_Steam.Tests/COTL_MP_Steam.Tests.csproj -c Release
 ## Установка
 
 1. Закройте игру и сохраните копию старой папки мода вне `BepInEx/plugins`.
-2. Распакуйте `COTL-COOP-protocol51.zip` из `local/release/` в `BepInEx/plugins`. Внутри `COTL_MP_Steam` должны оказаться `COTL_MP_Steam.dll`, `COTL_MP_Steam.Core.dll` и `Assets/Localization/English.language`. Проверьте, что в других подпапках plugins нет второй копии мода.
+2. Распакуйте `COTL-COOP-protocol51.zip` в `BepInEx/plugins`. Внутри `COTL_MP_Steam` должны оказаться `COTL_MP_Steam.dll`, `COTL_MP_Steam.Core.dll` и `Assets/Localization/English.language`. Проверьте, что в других подпапках plugins нет второй копии мода.
 3. Хост загружает базу и открывает лобби. Гости подключаются из главного меню. В информации о сборке должен отображаться протокол 51.
 
 Число игроков задаёт хост: `[Multiplayer] MaxPlayers` в `BepInEx/config/InfernoDragon0.cotl.COTL_MP_Steam.cfg` — 2, 3 или 4 (по умолчанию 4; ключ появляется после первого запуска).
@@ -51,7 +51,7 @@ python -I tools/udp_chaos_proxy.py --self-test
 
 ## Несколько клиентов на одном ПК
 
-Обычные сценарии запускают две копии игры с локальным UDP. В `S08_PartyJoin` к хосту по очереди подключаются два или три гостя. У каждой копии свой каталог сохранений и логов в `local/sandbox/`. Для подготовки без запуска доступен `-PrepareOnly`. В песочнице есть ссылки на игровые ресурсы, их содержимое нельзя редактировать.
+Обычные сценарии запускают две копии игры с локальным UDP. В `S08_PartyJoin` и `S09_PentagramReturn` общее число игроков задаёт `-PartySize` от 2 до 4. При четырёх клиентах песочница снижает разрешение текстур и ограничивает частоту до 40 кадров в секунду. В автоматических прогонах движением управляет сценарий. Для ручного управления с клавиатуры или геймпада используйте `-KeepRunning`. У каждой копии свой каталог сохранений и логов в `local/sandbox/`. Для подготовки без запуска доступен `-PrepareOnly`. В песочнице есть ссылки на игровые ресурсы, их содержимое нельзя редактировать.
 
 ```powershell
 ./tools/run_dual_sandbox.ps1 -Scenario S01_HandshakeAndBaseSync
@@ -61,6 +61,7 @@ python -I tools/udp_chaos_proxy.py --self-test
 ./tools/run_dual_sandbox.ps1 -Scenario S06_BaseResources
 ./tools/run_dual_sandbox.ps1 -Scenario S07_EnemyVisibility
 ./tools/run_dual_sandbox.ps1 -Scenario S08_PartyJoin -PartySize 3 -TimeoutSeconds 300
+./tools/run_dual_sandbox.ps1 -Scenario S09_PentagramReturn -PartySize 4 -TimeoutSeconds 750
 ```
 
 | Сценарий | Что проверяется |
@@ -73,7 +74,8 @@ python -I tools/udp_chaos_proxy.py --self-test
 | S05_CultReturn | Покупка улучшения и проверка прогресса после возврата на базу |
 | S06_BaseResources | Временная лесопилка, повторный сбор семи брёвен, трава, благословение, романтика и позиции последователя |
 | S07_EnemyVisibility | Отключение рендерера и возврат врага в пул у гостя, затем сверка числа живых врагов и видимых моделей в течение восьми секунд |
-| S08_PartyJoin | Последовательный вход гостей, одна начальная загрузка на гостя и сверка координат каждого игрока на всех клиентах. По умолчанию три игрока, для четырёх укажите `-PartySize 4`. Параметр `-Chaos` доступен только для двух игроков. |
+| S08_PartyJoin | Последовательный вход гостей, одна начальная загрузка на гостя и сверка координат каждого игрока на всех клиентах. По умолчанию три игрока, для четырёх укажите `-PartySize 4`. Параметр `-Chaos` недоступен в S08 и S09. |
+| S09_PentagramReturn | После входа группы хост открывает карту и проверяет принудительное закрытие и обычную отмену. Последний гость повторяет принудительное закрытие. После каждого возврата проверяются видимость, управление, движение и координаты на всех клиентах. Сценарий использует только временный мир. |
 
 По умолчанию создаётся временный мир быстрого старта. Для S03 и S04 в нём заранее открыта первая дверь похода. Тест вызывает игровые обработчики дверей программно. Для собственного тестового мира используются `-SaveFixtureDir` и `-SaveSlot`. Параметр `-Chaos` добавляет задержку, потери, дубли и перестановки пакетов. Локальные прогоны не проверяют приглашения Steam и прохождение кампании.
 
