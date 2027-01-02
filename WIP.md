@@ -13,7 +13,7 @@
 
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
-| `fix/offering-fishing-position` | Codex | P-P1-05, P-P1-06, P-P1-07, P-P1-08 | InteractSync, FishingCatchSync, PlayerSync/Puppet, Interaction_DLCShrine, Protocol, тесты и песочница | 2027-01-02 | Отчёт игроков на 0.2.1 |
+| *(свободно)* | — | — | — | — | — |
 
 ## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
 
@@ -78,16 +78,16 @@
 
 ### 4. Боёвка, враги, боссы, союзники, FX, HP/ревайв, награды (`C-*`)
 
-- [ ] `C-P0-01` [P0] Глобальное 0.5s окно `VisualSync._mirroringUntil` отравляет реальные снаряды, заклинания и пул Хоста
+- [x] `C-P0-01` [P0] Глобальное 0.5s окно `VisualSync._mirroringUntil` отравляет реальные снаряды, заклинания и пул Хоста *(ветка `fix/visual-mirror-pool`, `fb60fb6`)*
 - [ ] `C-P0-02` [P0] Зеркальные проклятия (`Spell_Teleport`, `BarrierAbility`, `BlastPush`, `Vortex`, `Fireball`/`Tentacle`/`ProjectileAOE`) пробивают изоляцию
 - [x] `C-P0-03` [P0] (`fix/explosion-pool-sync`) Пулы `Explosion` / `LightningRingExplosion` навсегда отравлены в `VisualSync.Mirrored` на Госте
-- [ ] `C-P0-04` [P0] Бесконечный loop спавна и загрязнение `Health.team2` в `AllySync.OnSpawn`
-- [ ] `C-P0-05` [P0] `EnemyPuppetPatches` пропускает `Awake`/`OnEnable` pre-base, `OnHit`/`OnDie`, `damageColliderEvents` и `Spine.Event`
+- [x] `C-P0-04` [P0] Бесконечный loop спавна и загрязнение `Health.team2` в `AllySync.OnSpawn` *(ветка `fix/enemy-ally-puppets`, `de8b6c2`)*
+- [x] `C-P0-05` [P0] `EnemyPuppetPatches` пропускает `Awake`/`OnEnable` pre-base, `OnHit`/`OnDie`, `damageColliderEvents` и `Spine.Event` *(ветка `fix/enemy-ally-puppets`, `de8b6c2`)*
 - [ ] `C-P0-06` [P0] Рассинхрон `ReviveStateMachine`: тихий KO Хоста, потеря реальных KO и снос i-frames в `WakeFully`
 - [ ] `C-P0-07` [P0] `SharedRewards`: рассинхрон RNG сундуков и вечная блокировка подиумов на Run 2 (нет `RoomEpoch`/run ID)
 - [ ] `C-P1-01` [P1] `MiniBossSync`: зависание не-`FirstMiniBossIntro`, сброс `_host`, удаление закопанного босса
-- [ ] `C-P1-02` [P1] `EnemyMatchRegistry.ReconcileAll`: `pass2` воскрешает `HiddenAsOrphan`, `bossFallback` мешает боссов с обычными
-- [ ] `C-P1-03` [P1] `EnemySync.OnDied` без `BreakBlocking`, `ForceKill` и сброса `InActive`
+- [x] `C-P1-02` [P1] `EnemyMatchRegistry.ReconcileAll`: `pass2` воскрешает `HiddenAsOrphan`, `bossFallback` мешает боссов с обычными *(ветка `fix/enemy-ally-puppets`, `de8b6c2`)*
+- [x] `C-P1-03` [P1] `EnemySync.OnDied` без `BreakBlocking`, `ForceKill` и сброса `InActive` *(ветка `fix/enemy-ally-puppets`, `de8b6c2`)*
 - [ ] `C-P1-04` [P1] Многочастные боссы: коллизии `PathOf`, капы 4/96, джиттер `OnPartMove`, пробелы `Resend` и утечка `SpawnPuppet`
 - [ ] `C-P1-05` [P1] `HealthSync.OnDamageRequest`: `dealDamageImmediately: false`, нет эпохи для `b==0`, `Slots.Remote` self-reflection
 - [ ] `C-P1-06` [P1] Гонки `PlayerHealth` vs `PlayerHearts`: `_holdHostUntil`, двойной срез `totalHP`+`HP`, 1s blackout, отмена wipe
@@ -134,10 +134,10 @@
 
 ## Новые найденные проблемы
 
-- [~] `P-P1-05` [P1] Сбор подношений в сетевой игре
-- [~] `P-P1-06` [P1] Рыбалка и получение улова гостем
-- [~] `P-P1-07` [P1] Расхождение позиции второго игрока и его сетевой копии
-- [~] `P-P1-08` [P1] Запуск зимнего DLC после подношения грибов у обоих игроков
+- [x] `P-P1-05` [P1] Сбор подношений в сетевой игре *(ветка `fix/offering-fishing-position`)*
+- [x] `P-P1-06` [P1] Рыбалка и получение улова гостем *(ветка `fix/offering-fishing-position`)*
+- [x] `P-P1-07` [P1] Расхождение позиции второго игрока и его сетевой копии *(ветка `fix/offering-fishing-position`)*
+- [x] `P-P1-08` [P1] Запуск зимнего DLC после подношения грибов у обоих игроков *(ветка `fix/offering-fishing-position`)*
 - [x] `M-P1-07` [P1] Если карта у пентаграммы закрылась без обработчика отмены и перехода в другую сцену, локальный игрок оставался в `CustomAnimation`. Исправлено в `fix/pentagram-return`.
 - [x] `P-P1-04` [P1] При трёх игроках `Interaction_DLCShrine.Update` выбрасывает `IndexOutOfRangeException` каждый кадр на хосте и у обоих гостей (S08). *(ветка `fix/scene-room-sync`)*
 
@@ -152,6 +152,36 @@
 > - **Изменения протокола:** нет / повышен `Protocol.Version` до N (что поменялось в wire).
 > - **Проверка:** какие команды/тесты/сценарии прогнаны и их результат.
 > ```
+
+### 2027-01-02 — `fix/offering-fishing-position` — Codex + Antigravity (Gemini)
+- **Закрытые ID:** `P-P1-05`, `P-P1-06`, `P-P1-07`, `P-P1-08`.
+- **Что изменено:**
+  - **Статуи подношений (`P-P1-05`):** `ResourceChestSync`, `InteractSync`, `StructureDataSync` — `Interaction_OfferingShrine` переведён на хост-авторитетный сбор (`CollectResources` с per-peer `RoomActionSequence` и адресным `GuestActionResult`), добавлено обновление визуала `shrine.ShowItem()` при синхронизации `StructureData` на госте.
+  - **Рыбалка (`P-P1-06`):** `StructurePatches`, `FishingCatchSync`, `CutsceneSync` — расширен массив `states` до 4 и ограничен цикл отмены (`LimitFishingCancel`), добавлена защита повторного `OnInteract` (`ProtectActiveCast`), `HarmonyPriority(Priority.First)` на `InventoryItem.Spawn`, fallback-поиск активной точки рыбалки на хосте и `FishingCatchSync.IsLocalFishing`, блокирующий ложный `letterbox-autofree` (через 7 с, т.к. `UIFishingOverlayController._addToActiveMenus == false`) и сброс `OnConversationEnd`/`LetterBoxHide` во время вываживания.
+  - **Позиции игроков (`P-P1-07`):** `WalkableRoom`, `SnapshotSmoother`, `PlayerPuppet`, `PlayerSync`, `WalkOrderPatches` (`HubEntryWalk`), `FlightRecorder` — отключён ошибочный клэмп по водному коллайдеру `HubShore` и по строительной сетке вне подземелий (`PuppetBounds`), `PlayerPuppet` перенесён в `LateUpdate` с компенсацией половины RTT и более точными параметрами сглаживания (`snapDistance=2.25`, `followSharpness=34`), исправлено прореживание частоты отправки (`_nextSnapshot`) и порог скорости (`dt >= 0.008`), добавлен `HubEntryWalk` для `HubManager.DelayPlayerGoToAndStop` (кукла больше не убегает локально при входе в хабы), и `awaitingPlacement` в `FlightRecorder` учитывает `MMTransition.IsPlaying`/`SceneSync.HasPending`.
+  - **Событие Woolhaven и первый снег (`P-P1-08`):** `WoolhavenSync`, `ProgressSync`, `CutsceneSync`, `WeatherWire` (`Core`), `DayTimeSync`, `GuestMirror` — зеркалирование первого подношения 5 грибов (`WoolhavenSync.CutsceneOp = 11`: анимация грибов, общий `CutsceneSync.OpenShared`, мгновенная отправка инвентаря/прогресса `YngyaOffering`/`RevealedBaseYngyaShrine`/`DisableYngyaShrine`, `RefreshShrine`, первый снег и SFX); исправлено знаковое кодирование `WeatherStrength` (`Dusting = -1` больше не превращается в `255` при тиках `DayTimeSync`).
+  - **Тесты и инструменты:** добавлены `Protocol52Tests`, `GameplayProbe`, сценарии `S10_CoopActivities` (включая удержание вываживания 8,5 с) и `S11_FirstSnow` (с проверкой сохранения `Snowing(Dusting)`), поддержка `HarmonyTranspiler` в `verify_patches.ps1`, обновлён `README.md`.
+- **Изменения протокола:** повышен `Protocol.Version` с 51 до 52, версия мода 0.2.2 (`Plugin.cs`, `AssemblyInfo.cs`, `COTL_MP_Steam.Core.csproj`). Добавлен опкод `CutsceneOp = 11` (`WoolhavenSync`) в `MsgId.Cutscene`; поле силы погоды в `MsgId.DayTime` интерпретируется как знаковый байт (`sbyte`, `Dusting = -1`).
+- **Проверка:** `deploy_mod.ps1 -Build -Package` — 0 ошибок и 0 предупреждений, xUnit `107/107`, Harmony `428/428`, `flight_diff.py` `13/13`, `udp_chaos_proxy.py` `2/2`, `ExplosionPool` 100 циклов; собран `local/release/COTL-COOP-protocol52.zip`. В двух-/трёхклиентной песочнице с 0 расхождений пройдены: `S10_CoopActivities` (283/283 кадра, статуя + 8,5 с вываживание + улов + пирс), `S11_FirstSnow` (301/301 кадр, 5 грибов + `Snowing(Dusting)` + диалог + декор), `S02_BaseDoors -Chaos` (189/189 кадров, RTT 120 мс / 5% потерь), `S06_BaseResources` (321/321 кадр), `S08_PartyJoin -PartySize 3` (1119/1119 кадров, 3 игрока в допуске 0,25 ед.). В логах `S10`/`S11` 0 ошибок и предупреждений. Реальные Steam-приглашения не проверялись.
+
+### 2027-01-02 — `fix/visual-mirror-pool` (`fb60fb6`) — Antigravity (Gemini)
+- **Закрытые ID:** `C-P0-01`.
+- **Что изменено:**
+  - `MirroredEffectPool.cs` (`COTL_MP_Steam.Core`): добавлен реэнтерабельный call-stack scope (`EnterMirrorScope`/`ExitMirrorScope`) вместо глобального 0.5s окна и одноразовый снимок исходных флагов пула `ProjectilePoolSnapshot` (`IsProjectilesParent`, `Explosive`, `canParry`, `CanKnockBack`, `homeInOnTarget`, `temporaryHomeInOnTarget`, `angleNoiseAmplitude`) на время аренды.
+  - `MirroredEffectLease.cs`, `VisualSync.cs`, `MirroredEffectPatches.cs`: удалён `VisualSync._mirroringUntil`; синхронные спавны проклятий и гостевых клонов снарядов помечаются внутри `EnterMirrorScope()`, отложенные эффекты (включая `Spell_Fireball_Swarm`) определяются по удалённому владельцу (`IsRemoteOwnedEffect` + перехваты `Projectile.Start` и `SetOwner` для `Projectile`/`Tentacle`/`MortarBomb`/`MegaSlash`/`BlastPush`/`BarrierAbility`). При `ProjectileDisabled`, `OnDisable`/`OnDestroy` (через `MirroredEffectLease`), `OnProjectileGone`, повторной активации и `OnStopped` зеркальная метка снимается и флаги `Projectile` восстанавливаются **и на Хосте, и на Госте**; `HostProjectileTick` дополнительно пропускает `Mirrored`.
+  - `MirroredEffectPoolTests.cs`: добавлены xUnit-тесты на отсутствие утечки за пределы scope и 100 циклов переиспользования пула с восстановлением флагов.
+- **Изменения протокола:** нет (`Protocol.Version` остаётся 51).
+- **Проверка:** `.\tools\deploy_mod.ps1 -Build` (Release) — 0 ошибок, 0 предупреждений; xUnit `103/103`; `verify_patches.ps1` — `422/422` статических Harmony-патчей (0 проблем) + статическая проверка `14/14` динамических целей `MirroredEffectPatches` по `Assembly-CSharp.dll`. В живой игре не запускалось.
+
+### 2027-01-02 — `fix/enemy-ally-puppets` (`de8b6c2`) — Antigravity (Gemini)
+- **Закрытые ID:** `C-P0-04`, `C-P0-05`, `C-P1-02`, `C-P1-03`.
+- **Что изменено:**
+  - `AllySync.cs`, `EnemySync.cs`, `EnemyPatches.cs`, `EnemyPuppetRoutinePatches.cs`: добавлен реэнтерабельный guard `_spawningDepth` вокруг `ObjectPool.Spawn`, ранняя пометка `AllySync.MarkPuppetEarly` до срабатывания `OnEnable`/`EnemySync.OnEnemyEnabled`/`AllySync.OnUnitEnabled` (убран бесконечный loop спавна), перевод заспавненного союзника из `Health.team2` в `Health.Team.PlayerTeam` через `Health.AddToTeam` с безопасным восстановлением исходной команды/флагов перед возвратом в пул и блокировка корутин союзных кукол.
+  - `EnemyPatches.cs`, `EnemyPuppetPatches.cs`, `EnemySync.cs`: добавлены ранние префиксы `OnEnable` (121 подкласс `UnitObject`) до `base.OnEnable()`, подавление локального ролла модификаторов на Госте в `UnitObject.Awake`/`MiniBossController.Awake`/`DoubleMinibossController.Awake` + идемпотентный `ApplyModifierSafe`, блокировка `UnitObject.OnHit`/`OnDie` и 112 подклассовых `OnHit` на куклах, подавление `ColliderEvents` (`SetActive`/триггеры/коллизии) и `Spine.AnimationState.add_Event` для кукол.
+  - `EnemyMatchRegistry.cs`, `EnemyMatchRegistryTests.cs`: `ReconcileAll` больше не воскрешает `HiddenAsOrphan`, ограничивает `pass2` радиусом `DefaultPass2MaxRadius = 18f`, требует совпадения `local.IsBoss == host.IsBoss` в `pass1`/`bossFallback`/`pass2`, а `ShouldHideOrphan` согласован с этим условием.
+  - `EnemySync.cs`: `OnDied` переведён на общий `ForceKillHealth` с `BreakBlocking: true`, `Health.AttackFlags.ForceKill`, сбросом `StateMachine.State.InActive` и `IsCharmedBuffer`, нейтральным `attacker = health.gameObject`, сохранением предыдущего `HealthSync.Bypass` и откатом `value.Died = false` при `CurrentHP > 0f`.
+- **Изменения протокола:** нет (`Protocol.Version` остаётся 51).
+- **Проверка:** `.\tools\deploy_mod.ps1 -Build` (Release) — 0 ошибок, 0 предупреждений; xUnit `103/103` (включая 3 новых регрессионных теста `EnemyMatchRegistryTests`); `verify_patches.ps1` — `436/436` статических Harmony-патчей (0 проблем) + статическая проверка `121` динамического `OnEnable` и `112` `OnHit` по `Assembly-CSharp.dll`. В живой игре не запускалось (параллельно открыта песочница/ветка Codex).
 
 ### 2027-01-02 — `fix/pentagram-return` — Codex
 - **Закрытые ID:** `M-P1-07`.

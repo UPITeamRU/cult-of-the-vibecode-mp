@@ -114,6 +114,16 @@ public sealed class SnapshotSmoother
     // A scripted local walk can temporarily own the transform. Preserve the latest wire target.
     public void ObserveScriptedPosition(NetVec3 position) => _currentPosition = position;
 
+    // Interior and base colliders describe buildable ground or just one island.
+    // A confirmed player can be on a bridge, pier or outside the build grid.
+    // Keep exact owner coordinates there. Never discard dungeon room boundaries.
+    public static RoomBounds2D PuppetBounds(RoomBounds2D floor, NetVec3 owner, bool dungeon)
+    {
+        if (dungeon || floor == null || !floor.IsValid || floor.Contains(owner, 0.2f))
+            return floor;
+        return null;
+    }
+
     public bool Apply(SnapshotSample sample, double localNow, RoomBounds2D bounds = null)
     {
         if (float.IsNaN(sample.Position.X) || float.IsNaN(sample.Position.Y) || float.IsNaN(sample.Position.Z) ||
@@ -233,7 +243,7 @@ public sealed class SnapshotSmoother
         return true;
     }
 
-    public NetVec3 Step(double localNow, float dt, RoomBounds2D bounds = null)
+    public NetVec3 Step(double localNow, float dt, RoomBounds2D bounds = null, float transitSeconds = 0f)
     {
         if (!_hasSample)
             return _currentPosition;
@@ -263,7 +273,10 @@ public sealed class SnapshotSmoother
             float clampedAge = (float)System.Math.Min(age, _maxLeadSeconds);
             // Fade lead back to zero at the horizon, including when a stop packet was lost.
             float damp = 1f - clampedAge / _maxLeadSeconds;
-            leadOffset = _velocity * (clampedAge * damp);
+            // Receipt time excludes transport latency. Compensate it only while fresh
+            // samples keep arriving, never keep drifting after a lost stop packet.
+            float transit = float.IsFinite(transitSeconds) ? MathF.Min(_maxLeadSeconds, MathF.Max(0f, transitSeconds)) : 0f;
+            leadOffset = _velocity * ((clampedAge + transit) * damp);
             // Never lead further than 0.75 units ahead of last confirmed target.
             float leadMag = leadOffset.Magnitude;
             if (leadMag > 0.75f)

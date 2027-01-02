@@ -76,11 +76,11 @@ internal static class DevBridge
 			ScriptedInput = isolated && Array.IndexOf(args, "--mp-scripted-input") >= 0;
 			if (isolated && Array.IndexOf(args, "--mp-small-sandbox") >= 0)
 			{
-				// Limit resource use when four complete Unity instances share one PC.
+				// Limit resource use when several Unity instances share one PC.
 				QualitySettings.globalTextureMipmapLimit = 1;
 				QualitySettings.vSyncCount = 0;
 				Application.targetFrameRate = 40;
-				MpLog.Info("[DevBridge] reduced texture resolution for the four-client sandbox");
+				MpLog.Info("[DevBridge] reduced texture resolution for the multi-client sandbox");
 			}
 			_listener = new TcpListener(IPAddress.Loopback, _port);
 			_listener.Start();
@@ -293,6 +293,22 @@ internal static class DevBridge
 				int id = EnemySync.SimulateGuestBodyLoss(verb == "RECYCLE_GUEST_ENEMY");
 				return JsonConvert.SerializeObject(new { ok = id > 0, id, visible = EnemySync.VisibleBodies() });
 			}
+
+			case "SNOW_SETUP":
+			case "SNOW_OFFER":
+			case "SNOW_ADVANCE":
+			case "SNOW_PROBE":
+			case "COOP_STATUE":
+			case "COOP_COLLECT":
+			case "COOP_WALK":
+			case "COOP_SHORE":
+			case "COOP_FISH":
+			case "COOP_REEL_HOLD":
+			case "COOP_PROBE":
+				if (!MpSession.IsLocalLoopback || !DevSandboxPatches.HasIsolatedStorage || !MpSession.Connected ||
+					!ScriptedInput || DataManager.Instance == null || !DataManager.Instance.DisableSaving || Slots.Remote == null)
+					return "{\"ok\":false,\"error\":\"requires_disposable_world\"}";
+				return GameplayProbe.Run(verb);
 
 			case "BASE_FIXTURE":
 			case "BASE_TAKE":

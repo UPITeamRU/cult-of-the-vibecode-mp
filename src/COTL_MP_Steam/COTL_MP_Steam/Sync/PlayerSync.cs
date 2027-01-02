@@ -183,7 +183,9 @@ internal static class PlayerSync
 		{
 			return;
 		}
-		_nextSnapshot = Time.unscaledTime + SnapshotInterval;
+		// Preserve the fractional period at frame rates close to 60 Hz. Starting a
+		// fresh period every frame used to halve the rate on a slightly early frame.
+		_nextSnapshot = Mathf.Max(_nextSnapshot + SnapshotInterval, Time.unscaledTime + SnapshotInterval * 0.5f);
 		VisualSync.ShareLocalTrack(local);
 		StateMachine state = local.state;
 		if (state == null)
@@ -239,7 +241,9 @@ internal static class PlayerSync
 		if (_hasLastSent)
 		{
 			double dt = now - _lastSentTime;
-			if (dt >= SnapshotInterval * 0.75 && dt <= 0.5)
+			// Match SnapshotSmoother.minSampleDt and _nextSnapshot's half-interval floor so
+			// slightly early high-FPS frames never zero out predictive velocity.
+			if (dt >= 0.008 && dt <= 0.5)
 			{
 				vel = new Vector2((float)((pos.x - _lastSentPos.x) / dt), (float)((pos.y - _lastSentPos.y) / dt));
 			}
@@ -432,7 +436,17 @@ internal static class PlayerSync
 		{
 			puppet.ResetForRoom(sample.RoomEpoch, remote.transform.position);
 		}
-		if (!puppet.Apply(sample))
+		int ping = MpSession.NetPingMs;
+		if (MpSession.IsHost)
+		{
+			foreach (var peer in MpSession.Peers)
+				if (peer.Slot == senderSlot)
+				{
+					ping = peer.SteamPingMs >= 0 ? peer.SteamPingMs : peer.RoundTripMs;
+					break;
+				}
+		}
+		if (!puppet.Apply(sample, ping))
 		{
 			return;
 		}

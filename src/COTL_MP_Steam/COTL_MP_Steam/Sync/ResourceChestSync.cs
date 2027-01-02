@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using COTL_MP_Steam.Api;
 using COTL_MP_Steam.Core.Sync;
 using COTL_MP_Steam.Session;
@@ -8,7 +9,9 @@ namespace COTL_MP_Steam.Sync;
 
 internal static class ResourceChestSync
 {
-	private static RoomActionSequence _requests = new();
+	private static readonly Dictionary<RemotePeer, RoomActionSequence> Requests = new();
+
+	internal static void Forget(RemotePeer peer) => Requests.Remove(peer);
 	private static uint _sequence;
 	private static Interaction _target;
 	private static uint _epoch;
@@ -16,14 +19,14 @@ internal static class ResourceChestSync
 	private static ushort? _pending;
 
 	internal static bool Handles(Interaction interaction) =>
-		interaction is LumberjackStation || interaction is Interaction_CollectResourceChest || interaction is Interaction_CollectedResources;
+		interaction is Interaction_OfferingShrine || interaction is LumberjackStation || interaction is Interaction_CollectResourceChest || interaction is Interaction_CollectedResources;
 
 	internal static void Reset()
 	{
 		_target = null;
 		_pending = null;
 		_sequence = 0;
-		_requests = new RoomActionSequence();
+		Requests.Clear();
 	}
 
 	internal static void Begin(Interaction target)
@@ -66,6 +69,7 @@ internal static class ResourceChestSync
 	{
 		StructuresData data = _target switch
 		{
+			Interaction_OfferingShrine shrine => shrine.Structure?.Structure_Info,
 			LumberjackStation lumber => lumber.Structure?.Structure_Info,
 			Interaction_CollectResourceChest station => station.Structure?.Structure_Info,
 			Interaction_CollectedResources common => common.structure?.Structure_Info,
@@ -85,18 +89,41 @@ internal static class ResourceChestSync
 
 	// The guest never supplies reward types or quantities. Read only the live
 	// host stock, without sampling the host's interact button.
-	internal static bool Collect(int id, StructureBrain.TYPES type, Vector3 pos, uint epoch, uint sequence,
+	internal static bool Collect(RemotePeer peer, int id, StructureBrain.TYPES type, Vector3 pos, uint epoch, uint sequence,
 		bool held, out int item, out int quantity)
 	{
 		item = quantity = 0;
-		PlayerFarming remote = Slots.Remote;
-		if (!_requests.Accept(MpSession.RoomEpoch, epoch, sequence) || remote == null || MMTransition.IsPlaying)
+		PlayerFarming remote = Slots.ForSlot(peer.Slot);
+		if (!Requests.TryGetValue(peer, out var requests))
+			Requests[peer] = requests = new RoomActionSequence();
+		if (!requests.Accept(MpSession.RoomEpoch, epoch, sequence) || remote == null || MMTransition.IsPlaying)
 			return false;
 		StructureBrain brain = StructureSync.FindBrain(id, type, pos, false, 0.45f);
 		StructuresData data = brain?.Data;
 		if (data?.Inventory == null || data.Destroyed || data.Location != PlayerFarming.Location ||
 			data.Type != type || !((data.Position - pos).sqrMagnitude <= 0.25f))
 			return false;
+
+		if (brain is Structures_OfferingShrine)
+		{
+			var shrine = Interaction_OfferingShrine.Shrines.Find(
+				c => c != null && c.isActiveAndEnabled && c.Structure?.Brain == brain);
+			if (shrine == null || !(Vector2.Distance(shrine.transform.position, remote.transform.position) <= shrine.ActivateDistance + 1.5f))
+				return false;
+			// The statue has one offering. Only the host consumes it, even if two players hold interact.
+			if (data.Inventory.Count > 0 && data.Inventory[0] is InventoryItem reward && reward.quantity > 0)
+			{
+				quantity = reward.quantity;
+				item = ApiParity.ToWire(typeof(InventoryItem.ITEM_TYPE).Name, reward.type);
+				data.Inventory.Clear();
+				data.LastPrayTime = TimeManager.TotalElapsedGameTime;
+				Inventory.AddItem(reward.type, quantity);
+				InventorySync.MarkDirty();
+			}
+			shrine.ShowItem();
+			StructureDataSync.ForcePush(brain);
+			return quantity > 0;
+		}
 
 		LumberjackStation lumber = LumberjackStation.LumberjackStations.Find(
 			c => c != null && c.isActiveAndEnabled && c.Structure?.Brain == brain);

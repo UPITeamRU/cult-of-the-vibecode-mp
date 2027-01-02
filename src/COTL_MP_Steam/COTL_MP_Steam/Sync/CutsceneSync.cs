@@ -243,6 +243,7 @@ internal static class CutsceneSync
 	public static void Register()
 	{
 		MpSession.Register(MsgId.Cutscene, OnCutscene);
+		MpSession.OnStopped += WoolhavenSync.Reset;
 		MpSession.OnTick += Tick;
 		MpSession.OnStopped += () =>
 		{
@@ -296,6 +297,8 @@ internal static class CutsceneSync
 				&& !MMConversation.isPlaying
 				&& !MMTransition.IsPlaying
 				&& !RitualSync.Active
+				&& !WoolhavenSync.Presenting
+				&& !FishingCatchSync.IsLocalFishing
 				&& RoutineReplay.Active == null
 				&& !ChoiceMenuSync.PeerChoosing
 				&& UIMenuBase.ActiveMenus.Count == 0
@@ -476,6 +479,7 @@ internal static class CutsceneSync
 
 	public static void HostEnd(bool setPlayerToIdle, bool showHud)
 	{
+		WoolhavenSync.HostEnd();
 		if (CanSend && ConversationCutsceneSyncEnabled && SharedOpen)
 		{
 			_sharedUntil = Mathf.Min(_sharedUntil, Time.unscaledTime + 5f);
@@ -565,7 +569,7 @@ internal static class CutsceneSync
 		{
 			yield break;
 		}
-		if (LetterBox.IsPlaying || MMTransition.IsPlaying || UIMenuBase.ActiveMenus.Count > 0 || RitualSync.Active || ChoiceMenuSync.PeerChoosing || local.GoToAndStopping)
+		if (LetterBox.IsPlaying || MMTransition.IsPlaying || UIMenuBase.ActiveMenus.Count > 0 || RitualSync.Active || ChoiceMenuSync.PeerChoosing || FishingCatchSync.IsLocalFishing || local.GoToAndStopping)
 		{
 			yield break;
 		}
@@ -634,6 +638,9 @@ internal static class CutsceneSync
 		{
 			switch (b)
 			{
+			case WoolhavenSync.CutsceneOp:
+				WoolhavenSync.Receive(reader);
+				break;
 			case 0:
 			{
 				reader.ReadBool();
@@ -663,7 +670,7 @@ internal static class CutsceneSync
 				// BUG-07: Honor Host's setPlayerToIdle bool and queue instead of dropping when conversation is open!
 				bool setPlayerToIdle = reader.ReadBool();
 				bool showHUD = reader.ReadBool();
-				if (!ConversationCutsceneSyncEnabled)
+				if (!ConversationCutsceneSyncEnabled || FishingCatchSync.IsLocalFishing)
 				{
 					break;
 				}
@@ -697,7 +704,7 @@ internal static class CutsceneSync
 			case 4:
 			{
 				bool showHud = reader.ReadBool();
-				if (ConversationCutsceneSyncEnabled)
+				if (ConversationCutsceneSyncEnabled && !FishingCatchSync.IsLocalFishing)
 				{
 					LetterBox.Hide(showHud);
 				}

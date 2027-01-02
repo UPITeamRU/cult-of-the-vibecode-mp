@@ -44,6 +44,9 @@ internal static class WalkableRoom
 			}
 		}
 
+		// At Pilgrim's Passage the Island polygon is the solid water boundary.
+		// Its single concave path has an open mouth, not an enclosed floor.
+		if (location == FollowerLocation.HubShore) return null;
 		uint shape = _floor.GetShapeHash();
 		Matrix4x4 matrix = _floor.transform.localToWorldMatrix;
 		if (_bounds != null && _matrix == matrix && _shape == shape) return _bounds;
@@ -51,6 +54,13 @@ internal static class WalkableRoom
 		_shape = shape;
 		_bounds = ReadPaths(_floor);
 		return _bounds;
+	}
+
+	internal static bool? ShoreContains(Vector2 point)
+	{
+		if (_location != FollowerLocation.HubShore || _floor == null || !_floor.isActiveAndEnabled)
+			return null;
+		return _floor.bounds.Contains(new Vector3(point.x, point.y, _floor.bounds.center.z)) && !_floor.OverlapPoint(point);
 	}
 
 	private static Collider2D FindFloor(FollowerLocation location)

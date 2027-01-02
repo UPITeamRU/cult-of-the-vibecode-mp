@@ -1,6 +1,8 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using COTL_MP_Steam.Session;
 using COTL_MP_Steam.Sync;
 using HarmonyLib;
@@ -214,6 +216,10 @@ internal static class StructurePatches
 
 	private static readonly FieldInfo FishingActivatedField = AccessTools.Field(typeof(Interaction_Fishing), "Activated");
 
+	internal static bool IsFishingStarting(Interaction_Fishing spot) =>
+		spot != null && (FishingWaitCoroutineField?.GetValue(spot) != null ||
+			(FishingActivatedField?.GetValue(spot) is bool activated && activated));
+
 	[HarmonyPrefix]
 	[HarmonyPatch(typeof(Interaction_Fishing), "SpawnFish", new Type[]
 	{
@@ -225,6 +231,51 @@ internal static class StructurePatches
 		return __instance != null && __instance.FishingSpot != null;
 	}
 
+	// Fishable.Update indexes States for every player. Only the two vanilla slots
+	// have hooks, so extra party members must remain idle on this machine.
+	[HarmonyPostfix]
+	[HarmonyPatch(typeof(Interaction_Fishing), "Start")]
+	private static void PrepareFishingSlots(ref StateMachine.State[] ___states)
+	{
+		if (!MpSession.Active || ___states == null) return;
+		int first = ___states.Length;
+		if (first >= 4) return;
+		Array.Resize(ref ___states, 4);
+		for (int i = first; i < ___states.Length; i++)
+			___states[i] = StateMachine.State.Idle;
+	}
+
+	// The native cancel loop indexes fixed-size hook/line arrays, even with
+	// additional network players. Do not change the global party count.
+	[HarmonyTranspiler]
+	[HarmonyPatch(typeof(Interaction_Fishing), "UpdatePlayer")]
+	private static IEnumerable<CodeInstruction> LimitFishingCancel(IEnumerable<CodeInstruction> instructions)
+	{
+		var count = AccessTools.Field(typeof(PlayerFarming), nameof(PlayerFarming.playersCount));
+		foreach (var instruction in instructions)
+		{
+			yield return instruction;
+			if (instruction.LoadsField(count))
+			{
+				yield return new CodeInstruction(OpCodes.Ldc_I4_2);
+				yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Math), nameof(Math.Min), new[] { typeof(int), typeof(int) }));
+			}
+		}
+	}
+
+	[HarmonyPrefix]
+	[HarmonyPatch(typeof(Interaction_Fishing), "OnInteract")]
+	private static bool ProtectActiveCast(Interaction_Fishing __instance, StateMachine state, bool ___Activated)
+	{
+		if (!MpSession.Connected) return true;
+		var local = Slots.Local;
+		int index = PlayerFarming.players.IndexOf(local);
+		bool allowed = local != null && state == local.state && !___Activated && index >= 0 && index < 2 &&
+			__instance.States[index] == StateMachine.State.Idle;
+		if (allowed) FishingCatchSync.TrackSpot(__instance);
+		return allowed;
+	}
+
 	[HarmonyPrefix]
 	[HarmonyPatch(typeof(Interaction_Fishing), "UpdatePlayer")]
 	private static bool FishingIgnoreRemotePuppet(Interaction_Fishing __instance, int playerIndex)
@@ -233,7 +284,8 @@ internal static class StructurePatches
 		{
 			return true;
 		}
-		if (Slots.IsRemote(PlayerFarming.players[playerIndex]))
+		if (playerIndex >= 2 || Slots.IsRemote(PlayerFarming.players[playerIndex]) ||
+			__instance.States[playerIndex] == StateMachine.State.FoundItem)
 		{
 			return false;
 		}
@@ -251,7 +303,7 @@ internal static class StructurePatches
 				}
 				// Cancel loop iterates 0..PlayerFarming.playersCount-1; pad trailing null slots so Host (index 0)
 				// never gets ArgumentOutOfRangeException on index 1 when cancelling.
-				while (overlays.Count < PlayerFarming.playersCount)
+				while (overlays.Count < Math.Min(2, PlayerFarming.playersCount))
 				{
 					overlays.Add(null);
 				}
@@ -354,6 +406,8 @@ internal static class StructurePatches
 		{
 			arrived = true;
 		}, 5f, forcePositionOnTimeout: true, null, groupAction: false, groupAbortCurrentGoto: false, groupLeader: true);
+		// StartCoroutine assigns waitForPlayersCoroutine after its first yield, even when already at the spot.
+		yield return null;
 		float until = Time.unscaledTime + 5.5f;
 		while (!arrived && local != null && local.GoToAndStopping && Time.unscaledTime < until)
 		{
@@ -397,7 +451,7 @@ internal static class StructurePatches
 			yield return fishing.StartCoroutine(began);
 			if (overlays != null)
 			{
-				while (overlays.Count < PlayerFarming.playersCount)
+				while (overlays.Count < Math.Min(2, PlayerFarming.playersCount))
 				{
 					overlays.Add(null);
 				}

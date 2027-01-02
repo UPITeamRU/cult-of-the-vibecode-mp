@@ -54,7 +54,10 @@ try {
                 continue
             }
             $original = $candidates[0]
+            $transpiler = @($attributes | Where-Object { $_.AttributeType.Name -eq 'HarmonyTranspiler' }).Count -gt 0
             foreach ($parameter in $method.Parameters) {
+                # Harmony injects the IL stream into a transpiler by type.
+                if ($transpiler -and $parameter.ParameterType.FullName -ceq 'System.Collections.Generic.IEnumerable`1<HarmonyLib.CodeInstruction>') { continue }
                 if ($parameter.Name -eq '__result' -and $kind -ne 5) {
                     $resultType = $parameter.ParameterType.FullName.TrimEnd('&')
                     if ($resultType -ne 'System.Object' -and $resultType -cne $original.ReturnType.FullName) {

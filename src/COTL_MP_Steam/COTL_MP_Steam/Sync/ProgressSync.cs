@@ -27,6 +27,7 @@ internal static class ProgressSync
 		"UnlockedStructures", "RevealedStructures", "FollowerSkinsUnlocked", "UnlockedClothing", "ClothingAssigned", "UnlockedFleeces", "PlayerFoundTrinkets", "PlayerFoundRelics",
 		"LambTownLevel", "LandResourcesGiven", "RatooFishing_FISH_LOBSTER", "RatooFishing_FISH_CRAB", "RatooFishing_FISH_SQUID", "RatooFishing_FISH_OCTOPUS",
 		"CultTraits", "CanReadMinds", "HistoryOfStructures", "SpaceOutDoctrineStones", "ForceDoctrineStones",
+		"YngyaOffering", "YngyaRotOfferingsReceived", "RevealedBaseYngyaShrine", "DisableYngyaShrine",
 		"WinterDoctrineEnabled", "WinterDoctrineAvailable", "OnboardedCrystalDoctrine",
 		"WeaponPool", "CursePool", "PLAYER_HEARTS_LEVEL",
 		"TempleLevel", "TempleBorder", "TempleUnlockedBorder5", "TempleUnlockedBorder6",
@@ -214,6 +215,8 @@ internal static class ProgressSync
 				MpLog.Warn("reading the host's " + item.Key + ": " + ex.Message);
 			}
 		}
+		if (list2.Contains("YngyaOffering") || list2.Contains("RevealedBaseYngyaShrine") || list2.Contains("DisableYngyaShrine"))
+			WoolhavenSync.RefreshShrine();
 		if (list2.Count > 0)
 		{
 			MpLog.Info("progress from the host: " + string.Join(", ", list2.ToArray()));

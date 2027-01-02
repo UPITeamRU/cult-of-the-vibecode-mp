@@ -16,17 +16,42 @@ namespace COTL_MP_Steam.Sync;
 internal static class FishingCatchSync
 {
 	private static List<(Item type, int quantity)> _capture;
+	private static Interaction_Fishing _activeSpot;
 	private static uint _sequence;
 	private static readonly Dictionary<byte, RoomActionSequence> _requestsBySlot = new();
+
+	internal static void TrackSpot(Interaction_Fishing spot) => _activeSpot = spot;
+
+	internal static bool IsLocalFishing
+	{
+		get
+		{
+			var local = Slots.Local;
+			if (local == null || PlayerFarming.players == null) return false;
+			int idx = PlayerFarming.players.IndexOf(local);
+			if (idx < 0) return false;
+			return IsSpotActiveFor(_activeSpot, idx) || IsSpotActiveFor(Interaction_Fishing.Instance, idx);
+		}
+	}
+
+	private static bool IsSpotActiveFor(Interaction_Fishing spot, int idx)
+	{
+		if (spot == null || !spot.isActiveAndEnabled) return false;
+		if (spot.States != null && idx < spot.States.Length && spot.States[idx] != StateMachine.State.Idle)
+			return true;
+		return Patches.StructurePatches.IsFishingStarting(spot);
+	}
 
 	internal static void Register()
 	{
 		MpSession.Register(MsgId.FishingCatch, (RemotePeer peer, NetReader reader) => Receive(peer, reader));
+		MpSession.OnPeerLeft += peer => _requestsBySlot.Remove(peer.Slot);
 		MpSession.OnStopped += () =>
 		{
 			_sequence = 0;
 			_requestsBySlot.Clear();
 			_capture = null;
+			_activeSpot = null;
 		};
 	}
 
@@ -85,6 +110,7 @@ internal static class FishingCatchSync
 							w.WriteInt(reward.quantity);
 						}
 					}, reliable: true);
+					MpLog.Info($"guest fishing catch {sequence} sent ({items.Count} fish stacks)");
 					foreach (var reward in items)
 						ResourceCustomTarget.Create(Slots.Local.gameObject, spot.transform.position, reward.type, null);
 				}
@@ -95,7 +121,7 @@ internal static class FishingCatchSync
 		}
 	}
 
-	[HarmonyPrefix]
+	[HarmonyPrefix, HarmonyPriority(Priority.First)]
 	[HarmonyPatch(typeof(InventoryItem), "Spawn", new Type[] {
 		typeof(Item), typeof(int), typeof(Vector3), typeof(float), typeof(Action<PickUp>) })]
 	private static bool CaptureFish(Item type, int quantity, Action<PickUp> result)
@@ -115,9 +141,16 @@ internal static class FishingCatchSync
 		Vector3 position = reader.ReadVector3();
 		int count = reader.ReadByte();
 		// Any guest at the spot may report a catch: the sender is the peer the message came from.
-		PlayerFarming catcher = Slots.ForSlot(senderSlot) ?? Slots.Remote;
+		if (peer.Slot != senderSlot || senderSlot == 0 || epoch != MpSession.RoomEpoch) return;
+		PlayerFarming catcher = Slots.ForSlot(peer.Slot);
+		// Awake sets Instance to the last loaded spot, which can be inactive or on another pier.
 		var spot = Interaction_Fishing.Instance;
-		if (spot == null || catcher == null || !(Vector2.Distance(spot.transform.position, position) <= 1f) ||
+		if (spot == null || !spot.isActiveAndEnabled || !(Vector2.Distance(spot.transform.position, position) <= 1f))
+			spot = Array.Find(UnityEngine.Object.FindObjectsOfType<Interaction_Fishing>(),
+				s => s.isActiveAndEnabled && Vector2.Distance(s.transform.position, position) <= 1f);
+		if (DevBridge.Enabled)
+			MpLog.Info($"catch request {sequence}, spot={position}, host={spot?.transform.position}, catcher={catcher?.transform.position}, count={count}, bytes={reader.Remaining}");
+		if (spot == null || catcher == null ||
 			!(Vector2.Distance(catcher.transform.position, position) <= 8f) ||
 			count > (FollowerBrainStats.IsFishing ? 3 : 1) || reader.Remaining != count * 8)
 			return;
@@ -130,6 +163,7 @@ internal static class FishingCatchSync
 		{
 			var type = (Item)reader.ReadInt();
 			int quantity = reader.ReadInt();
+			if (DevBridge.Enabled) MpLog.Info($"catch stack {type} x{quantity} max={max}");
 			if (!IsFish(type) || quantity < 1 || quantity > (i == 0 ? max : 1))
 				return;
 			rewards[i] = (type, quantity);

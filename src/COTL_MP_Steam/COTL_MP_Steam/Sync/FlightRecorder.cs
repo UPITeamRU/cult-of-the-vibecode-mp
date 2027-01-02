@@ -209,9 +209,9 @@ internal static class FlightRecorder
 			}
 		}
 
-		// Between ChangeRoom and PlacePlayer the old transform and new collider belong to
+		// Between ChangeRoom/SceneChange and PlacePlayer the old transform and new collider belong to
 		// different rooms. Record an unknown result until they describe the same space.
-		bool awaitingPlacement = DungeonSync.IsHostTransitioning || DungeonSync.IsGuestTransitioning || BaseRoomSync.Placing;
+		bool awaitingPlacement = DungeonSync.IsHostTransitioning || DungeonSync.IsGuestTransitioning || BaseRoomSync.Placing || MMTransition.IsPlaying || SceneSync.HasPending;
 		RoomBounds2D bounds = awaitingPlacement ? null : TryComputeBounds();
 		float[] boundsArr = bounds != null && bounds.IsValid
 			? new float[] { Round3(bounds.MinX), Round3(bounds.MinY), Round3(bounds.MaxX), Round3(bounds.MaxY) }
@@ -220,6 +220,10 @@ internal static class FlightRecorder
 		if (local != null && bounds != null && bounds.IsValid)
 		{
 			inBounds = bounds.Contains(new NetVec2(lpos.x, lpos.y), 0f);
+		}
+		else if (!awaitingPlacement && local != null && PlayerFarming.Location == FollowerLocation.HubShore)
+		{
+			inBounds = WalkableRoom.ShoreContains(lpos);
 		}
 
 		string lstate = local?.state != null ? local.state.CURRENT_STATE.ToString() : "None";
