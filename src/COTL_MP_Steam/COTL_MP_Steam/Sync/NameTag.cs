@@ -12,9 +12,53 @@ internal sealed class NameTag : MonoBehaviour
 
 	private string _shown;
 
-	public string Text;
+	private string _name;
+	private int _slot = -1;
+	private bool _local;
+	private Spine.Skeleton _tinted;
+	private Color _original;
+	private Color _applied;
 
-	public bool IsLocal;
+	internal bool MatchesSlot(int slot) => _slot == slot && _label != null &&
+		_label.enabled && _label.text.StartsWith($"P{slot + 1} · ", System.StringComparison.Ordinal) &&
+		(slot < 2 || (_tinted != null && _tinted.R == _applied.r &&
+			_tinted.G == _applied.g && _tinted.B == _applied.b));
+
+	internal void SetIdentity(PlayerFarming player, int slot, string name)
+	{
+		name = name.Replace('\n', ' ').Replace('\r', ' ');
+		if (_slot != slot || _name != name || _local != (player == Slots.Local))
+		{
+			RestoreTint();
+			_slot = slot;
+			_name = name;
+			_local = player == Slots.Local;
+			_shown = null;
+		}
+		// Slot 3 wears turquoise on every machine, including its owner's local goat.
+		var skeleton = player.Spine != null ? player.Spine.Skeleton : null;
+		if (_tinted != skeleton || (_tinted != null && _tinted.R == 1f && _tinted.G == 1f && _tinted.B == 1f))
+			RestoreTint();
+		if (slot < 2 || skeleton == null || _tinted != null) return;
+		_tinted = skeleton;
+		_original = new Color(skeleton.R, skeleton.G, skeleton.B);
+		_applied = _original * (slot == 2 ? new Color(0.35f, 1f, 0.89f) : new Color(1f, 0.6f, 0.36f));
+		skeleton.R = _applied.r;
+		skeleton.G = _applied.g;
+		skeleton.B = _applied.b;
+	}
+
+	private void RestoreTint()
+	{
+		if (_tinted == null) return;
+		if (_tinted.R == _applied.r && _tinted.G == _applied.g && _tinted.B == _applied.b)
+		{
+			_tinted.R = _original.r;
+			_tinted.G = _original.g;
+			_tinted.B = _original.b;
+		}
+		_tinted = null;
+	}
 
 	private void Start()
 	{
@@ -23,6 +67,7 @@ internal sealed class NameTag : MonoBehaviour
 		_label = gameObject.AddComponent<TextMeshPro>();
 		_label.font = Font();
 		_label.fontSize = 2.4f;
+		_label.richText = false;
 		_label.alignment = TextAlignmentOptions.Center;
 		_label.color = Color.white;
 		_label.outlineWidth = 0.25f;
@@ -57,14 +102,21 @@ internal sealed class NameTag : MonoBehaviour
 	{
 		if (!(_label == null))
 		{
-			if (_shown != Text)
+			string status = _local ? PartyArrival.Status : "";
+			if (_shown != status)
 			{
-				_shown = Text;
-				_label.text = (IsLocal ? ("<b>" + Text + "</b>") : Text);
-				_label.color = (IsLocal ? new Color(1f, 0.95f, 0.7f) : Color.white);
+				_shown = status;
+				_label.text = $"P{_slot + 1} · {_name}{status}";
+				_label.fontStyle = _local ? FontStyles.Bold : FontStyles.Normal;
+				_label.color = _slot switch {
+					0 => new Color(1f, 0.88f, 0.48f),
+					1 => new Color(0.85f, 0.72f, 1f),
+					2 => new Color(0.35f, 1f, 0.89f),
+					_ => new Color(1f, 0.6f, 0.36f)
+				};
 			}
 			Camera main = Camera.main;
-			_label.transform.position = transform.position + new Vector3(0f, 2.4f, -0.5f);
+			_label.transform.position = transform.position + new Vector3(0f, 2.4f + Mathf.Max(0, _slot - 1) * 0.45f, -0.5f);
 			if (main != null)
 			{
 				_label.transform.rotation = main.transform.rotation;
@@ -74,6 +126,7 @@ internal sealed class NameTag : MonoBehaviour
 
 	private void OnDestroy()
 	{
+		RestoreTint();
 		if (_label != null)
 		{
 			Object.Destroy(_label.gameObject);

@@ -34,6 +34,10 @@ public static class SpawnPointResolver
         RoomBounds2D roomBounds,
         float inset = DefaultInset,
         float maxOffset = DefaultMaxOffset)
+        => ResolveGuestSpawn(hostSpawn, entryDir, prevGuestPos, roomBounds, inset, maxOffset, 1);
+
+    public static SpawnResolution ResolveGuestSpawn(NetVec3 hostSpawn, EntryDirection entryDir,
+        NetVec3 prevGuestPos, RoomBounds2D roomBounds, float inset, float maxOffset, int guestSlot)
     {
         if (SyncMutants.UsePreviousRoomGuestSpawn)
         {
@@ -74,6 +78,10 @@ public static class SpawnPointResolver
             safeHost.XY
         };
 
+        // Prefer opposite sides for the first two guests and the centre for the third.
+        // Keep the original bounds checks and fallback order at narrow doors.
+        if (guestSlot == 2 || guestSlot == 3)
+            (candidates[0], candidates[guestSlot - 1]) = (candidates[guestSlot - 1], candidates[0]);
         for (int i = 0; i < candidates.Length; i++)
         {
             NetVec2 c = candidates[i];

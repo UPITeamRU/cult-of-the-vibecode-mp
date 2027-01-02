@@ -18,7 +18,7 @@ param(
     [ValidateSet("Release", "Debug")]
     [string]$BuildConfig = "Release",
     [switch]$PrepareOnly,
-    [ValidateSet("S01_HandshakeAndBaseSync","S00_MainMenu","S02_BaseDoors","S03_DungeonEntry","S04_Revive","S05_CultReturn","S06_BaseResources","S07_EnemyVisibility","S08_PartyJoin","S09_PentagramReturn","S10_CoopActivities","S11_FirstSnow")]
+    [ValidateSet("S01_HandshakeAndBaseSync","S00_MainMenu","S02_BaseDoors","S03_DungeonEntry","S04_Revive","S05_CultReturn","S06_BaseResources","S07_EnemyVisibility","S08_PartyJoin","S09_PentagramReturn","S10_CoopActivities","S11_FirstSnow","S12_PartyDungeon")]
     [string]$Scenario = "S01_HandshakeAndBaseSync",
     [ValidateRange(2,4)][int]$PartySize = 3,
     [switch]$Chaos,
@@ -236,10 +236,17 @@ function Audit-InstanceLogs {
     $issues = @()
     $bepLog = Join-Path $InstDir "BepInEx\LogOutput.log"
     $playerLog = Join-Path $InstDir "logs\Player.log"
+    $fontWarning = '^UnityEngine\.AddressableAssets\.InvalidKeyException: .*Key=Assets/Resources_moved/LaptureRegular\.asset$'
+    $pLines = if (Test-Path $playerLog) { Get-Content -LiteralPath $playerLog }
 
     if (Test-Path $bepLog) {
         $lines = Get-Content -LiteralPath $bepLog
         foreach ($ln in $lines) {
+            # BepInEx sometimes mirrors the exact Player.log warning. Report it once below.
+            if ($ln -match '^\[Error\s*:\s*Unity Log\] (.+)$') {
+                $message = $Matches[1]
+                if ($message -match $fontWarning -and $pLines -ccontains $message) { continue }
+            }
             if ($ln -match "Could not find method for type" -or $ln -match "NullReferenceException" -or $ln -match "\[Error\s*:") {
                 $issues += "[$Role BepInEx] $ln"
             }
@@ -250,13 +257,12 @@ function Audit-InstanceLogs {
     }
 
     if (Test-Path $playerLog) {
-        $pLines = Get-Content -LiteralPath $playerLog
         $nreCount = ($pLines | Select-String -SimpleMatch "NullReferenceException" | Measure-Object).Count
         if ($nreCount -gt 0) {
             $issues += "[$Role Player.log] Found $nreCount NullReferenceException occurrences"
         }
         foreach ($line in $pLines) {
-            if ($line -match '^UnityEngine\.AddressableAssets\.InvalidKeyException: .*Key=Assets/Resources_moved/LaptureRegular\.asset$') {
+            if ($line -match $fontWarning) {
                 Write-Warning "[$Role Player.log] Missing vanilla font LaptureRegular.asset"
             } elseif ($line -match 'Player GotoAndStop Timed out|walk order from the host overran|^[\w.]+(Exception|Error):|^Exception:') {
                 $issues += "[$Role Player.log] $line"
@@ -434,12 +440,12 @@ function Start-SandboxGuest([string]$guestDir, [int]$GuestPort, [int]$GuestBridg
     return $proc
 }
 
-function Test-PartyPositions($states) {
+function Test-PartyPositions($states, $location = 'Base') {
     for ($slot = 0; $slot -lt $states.Count; $slot++) {
         $player = $states[$slot]
         if (!$player -or !$player.connected -or !$player.main_local -or !$player.in_bounds -or
             $player.slot -ne $slot -or $player.players -ne $states.Count -or $player.trans -ne 'idle' -or
-            $player.lstate -ne 'Idle' -or $player.loc -ne 'Base' -or $player.epoch -ne $states[0].epoch) { return $false }
+            $player.lstate -ne 'Idle' -or $player.loc -ne $location -or $player.epoch -ne $states[0].epoch) { return $false }
         foreach ($view in $states) {
             if (!$view -or !$view.party_pos[$slot] -or (Get-PlanarDistance $player.lpos $view.party_pos[$slot]) -ge 0.25) { return $false }
         }
@@ -508,9 +514,11 @@ try {
         throw "Game executable not found under GameDir: $GameDir"
     }
 
-    $partyTest = $Scenario -in 'S08_PartyJoin','S09_PentagramReturn'
+    $partyDungeon = $Scenario -eq 'S12_PartyDungeon'
+    $partyTest = $partyDungeon -or $Scenario -in 'S08_PartyJoin','S09_PentagramReturn'
+    if ($partyDungeon -and $PartySize -lt 3) { throw 'S12 needs three or four players' }
     $scriptedInput = if (!$KeepRunning) { '--mp-scripted-input' } else { '' }
-    $smallSandbox = if (($partyTest -and $PartySize -eq 4) -or $Scenario -in 'S10_CoopActivities','S11_FirstSnow') { '--mp-small-sandbox' } else { '' }
+    $smallSandbox = if ($partyDungeon -or ($partyTest -and $PartySize -eq 4) -or $Scenario -in 'S10_CoopActivities','S11_FirstSnow') { '--mp-small-sandbox' } else { '' }
     if ($Scenario -in 'S10_CoopActivities','S11_FirstSnow' -and ($SaveFixtureDir -or $KeepRunning)) { throw "This test requires a disposable scripted world" }
     if ($Scenario -eq 'S09_PentagramReturn' -and $SaveFixtureDir) { throw "S09 requires a disposable quick-start world" }
     if ($partyTest -and $Chaos) { throw "The UDP chaos proxy supports only one guest." }
@@ -605,7 +613,7 @@ try {
     $stableSince = $null
     $lastStatus = ""
     $destination = "Base"
-    $crusade = $Scenario -in "S03_DungeonEntry","S04_Revive","S05_CultReturn","S07_EnemyVisibility"
+    $crusade = $partyDungeon -or $Scenario -in "S03_DungeonEntry","S04_Revive","S05_CultReturn","S07_EnemyVisibility"
     $expectedEpoch = 1
     $faults = @('HIDE_GUEST_BODY','RECYCLE_GUEST_ENEMY')
     $faultIndex = 0
@@ -643,7 +651,7 @@ try {
             if (!(Invoke-BridgeCommand $GuestBridgePort "JOIN_LOCAL")) { throw "Local join failed" }
             $stage = "sync"
         }
-        elseif ($stage -in 'nextGuest','joinParty','party','partyWalk') {
+        elseif ($stage -in 'nextGuest','joinParty','party','partyWalk','partyDoors','partyDungeon','partyRoom') {
             if ($stage -eq 'nextGuest') {
                 $slot = 2 + $extraProcs.Count
                 $port = $GuestBridgePort + $slot - 1
@@ -664,6 +672,34 @@ try {
                     if (!(Invoke-BridgeCommand $port 'JOIN_LOCAL')) { throw "Guest $slot join failed" }
                     $stage = 'party'
                 }
+            } elseif ($stage -in 'partyDoors','partyDungeon','partyRoom') {
+                $ready = $h.epoch -ge $expectedEpoch -and (Test-PartyPositions $states $h.loc)
+                $mask = (1 -shl $PartySize) - 1
+                if ($ready -and $stage -eq 'partyDungeon' -and
+                    (Get-PlanarDistance $states[1].lpos $states[2].lpos) -lt 0.45) { $ready = $false }
+                foreach ($view in $states) {
+                    if (!$view -or !$view.visible -or $view.state_locked -or
+                        $view.arrival_wait -or $view.party_visible -ne $mask -or $view.party_tagged -ne $mask -or
+                        ($stage -eq 'partyDoors' -and $view.loc -ne 'DoorRoom') -or
+                        ($stage -ne 'partyDoors' -and ($view.scene -ne 'Dungeon1' -or $view.rx -ne $h.rx -or $view.ry -ne $h.ry))) { $ready = $false }
+                }
+                if (!$ready) { $stableSince = $null }
+                elseif (!$stableSince) { $stableSince = Get-Date }
+                elseif (((Get-Date) - $stableSince).TotalSeconds -ge 2) {
+                    $stableSince = $null
+                    $expectedEpoch = $h.epoch + 1
+                    if ($stage -eq 'partyDoors') {
+                        if (!(Invoke-BridgeCommand $HostBridgePort 'USE_DOOR Dungeon1')) { throw 'Dungeon entry failed' }
+                        $stage = 'partyDungeon'
+                    } elseif ($stage -eq 'partyDungeon') {
+                        $previousRoom = "$($h.rx),$($h.ry)"
+                        if (!(Invoke-BridgeCommand $HostBridgePort 'USE_DOOR NextRoom')) { throw 'Room transition failed' }
+                        $stage = 'partyRoom'
+                    } else {
+                        if ("$($h.rx),$($h.ry)" -eq $previousRoom) { throw 'Room did not change' }
+                        $stage = 'passed'
+                    }
+                }
             } elseif (!(Test-PartyPositions $states)) {
                 $stableSince = $null
             } elseif (!$stableSince) {
@@ -683,6 +719,11 @@ try {
                     if ($distance -lt 0.75) { throw "Guest $slot did not move ($distance)" }
                     Write-Output "[sandbox] Guest $slot walked $distance units. All $($states.Count) clients agree on every slot within 0.25."
                     $stage = if ($states.Count -eq $PartySize) { 'passed' } else { 'nextGuest' }
+                    if ($stage -eq 'passed' -and $partyDungeon) {
+                        $expectedEpoch = $h.epoch + 1
+                        if (!(Invoke-BridgeCommand $HostBridgePort 'USE_DOOR DoorRoom')) { throw 'Door failed' }
+                        $stage = 'partyDoors'
+                    }
                 }
             }
         }
@@ -933,7 +974,7 @@ try {
             $loads = @(Select-String -LiteralPath $log -Pattern 'save received .*; entering ')
             if ($loads.Count -ne 1) { $logIssues += "Expected exactly one initial save in $dir, found $($loads.Count)" }
             $spawns = @(Select-String -LiteralPath $log -SimpleMatch 'spawning remote guest puppet as local slot')
-            if ($spawns.Count -ne ($PartySize - 2)) { $logIssues += "Unexpected number of guest puppet spawns in $dir ($($spawns.Count))" }
+            if ($spawns.Count -lt ($PartySize - 2) -or (!$partyDungeon -and $spawns.Count -ne ($PartySize - 2))) { $logIssues += "Unexpected number of guest puppet spawns in $dir ($($spawns.Count))" }
         }
     }
 

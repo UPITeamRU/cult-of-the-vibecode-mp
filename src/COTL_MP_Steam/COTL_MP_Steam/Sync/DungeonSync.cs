@@ -95,7 +95,7 @@ internal static class DungeonSync
 
 	public static bool IsHostTransitioning => MpSession.IsHost && _hostAwaitingPlacePlayer && (Time.unscaledTime - _hostPlaceStartedAt < 5f);
 
-	public static bool IsDoorImmune => Transitions.IsDoorImmune(Time.unscaledTime);
+	public static bool IsDoorImmune => PartyArrival.Waiting || Transitions.IsDoorImmune(Time.unscaledTime);
 
 	public static bool IsHostInDoorImmunity() => MpSession.IsHost && Transitions.IsDoorImmune(Time.unscaledTime);
 
@@ -801,7 +801,7 @@ internal static class DungeonSync
 					new NetVec3(_guestPrevPosBeforePlace.x, _guestPrevPosBeforePlace.y, _guestPrevPosBeforePlace.z),
 					bounds,
 					SpawnPointResolver.DefaultInset,
-					SpawnPointResolver.DefaultMaxOffset);
+					SpawnPointResolver.DefaultMaxOffset, Slots.LocalIndex);
 
 				Vector3 resolvedPos = new Vector3(res.Position.X, res.Position.Y, doorAnchor.z);
 				resolvedPos = Slots.ClampToWalkableBounds(resolvedPos, out bool extraClamped, SpawnPointResolver.DefaultInset);
@@ -809,7 +809,7 @@ internal static class DungeonSync
 
 				if (local != null)
 				{
-					PlaceAndRepath(local, resolvedPos);
+					PlaceAndRepath(local, resolvedPos, Slots.LocalIndex >= 2);
 				}
 
 				// Snap camera cleanly to local Guest and strip remote CameraBone.
@@ -1074,7 +1074,47 @@ internal static class DungeonSync
 		});
 	}
 
-	private static void PlaceAndRepath(PlayerFarming player, Vector3 position)
+	// First-floor scripted walks can finish at the same vanilla goat marker.
+	// Only adjust an idle extra guest once, when this room has all its snapshots.
+	internal static IEnumerator SeparateStackedGuest(PlayerFarming player, uint epoch)
+	{
+		// Give newly attached puppets time to interpolate to their first targets.
+		Vector3 initial = player.transform.position;
+		yield return new WaitForSecondsRealtime(0.35f);
+		if (!MpSession.Connected || MpSession.RoomEpoch != epoch || player == null || player != Slots.Local ||
+			MMTransition.IsPlaying || SceneSync.HasPending || (player.transform.position - initial).sqrMagnitude > 0.01f)
+			yield break;
+		SeparateIfIdle(player);
+	}
+
+	private static void SeparateIfIdle(PlayerFarming local)
+	{
+		if (!MpSession.IsClient || Slots.LocalIndex < 2 || !GameManager.IsDungeon(PlayerFarming.Location) ||
+			local.state == null || local.state.CURRENT_STATE != StateMachine.State.Idle || local.state.LockStateChanges ||
+			local.GoToAndStopping || local.IsKnockedOut || MMConversation.isPlaying || LetterBox.IsPlaying ||
+			UIMenuBase.ActiveMenus.Count > 0) return;
+		PlayerFarming first = Slots.ForSlot(1);
+		PlayerFarming host = Slots.ForSlot(0);
+		if (first == null || host == null) return;
+		PlayerPuppet puppet = first.GetComponent<PlayerPuppet>();
+		if (puppet == null || !puppet.HasTarget || puppet.ActiveEpoch != MpSession.RoomEpoch) return;
+		Vector3 pos = local.transform.position;
+		if (Vector2.Distance(pos, puppet.TargetPosition) > 0.45f) return;
+		RoomBounds2D bounds = GetActiveRoomBounds();
+		if (bounds == null || !bounds.IsValid) return;
+		Vector2 inward = (Vector2)pos - (Vector2)host.transform.position;
+		Vector3 side = Mathf.Abs(inward.x) > Mathf.Abs(inward.y) ? Vector3.up : Vector3.right;
+		Vector3 offset = side * (Slots.LocalIndex == 2 ? 0.95f : -0.95f);
+		for (int step = 1; step <= 4; step++)
+		{
+			Vector3 point = pos + offset * (step / 4f);
+			if (!bounds.Contains(new NetVec2(point.x, point.y), 0.35f)) return;
+		}
+		PlaceAndRepath(local, pos + offset);
+		MpLog.Info($"separated stacked guest slot {Slots.LocalIndex} on arrival");
+	}
+
+	private static void PlaceAndRepath(PlayerFarming player, Vector3 position, bool separateGuest = false)
 	{
 		player.transform.position = position;
 		if (player.unitObject == null) return;
@@ -1082,7 +1122,7 @@ internal static class DungeonSync
 		if (!player.GoToAndStopping) return;
 		// givePath refreshes the path from the corrected position without touching EndOfPath,
 		// GoToCallback or AbortGoToCallback (boss heal, tarot and encounter activation).
-		Vector3 target = Slots.ClampToWalkableBounds(player.forcePositionOnTimeoutTarget, out _);
+		Vector3 target = separateGuest ? position : Slots.ClampToWalkableBounds(player.forcePositionOnTimeoutTarget, out _);
 		if ((target - position).sqrMagnitude > 25f)
 			target = Slots.ClampToWalkableBounds(Vector3.MoveTowards(position, target, 1.25f), out _);
 		player.forcePositionOnTimeoutTarget = target;

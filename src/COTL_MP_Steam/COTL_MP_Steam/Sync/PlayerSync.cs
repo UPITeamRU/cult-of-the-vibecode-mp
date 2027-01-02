@@ -24,6 +24,7 @@ internal static class PlayerSync
 	private static bool _hasLastSent;
 
 	private static PlayerFarming _puppetOwner;
+	private static readonly List<PlayerFarming> TickRemotes = new List<PlayerFarming>(PartySlots.MaxSupportedPlayers - 1);
 	private static readonly PlayerFarming[] _puppetOwners = new PlayerFarming[PartySlots.MaxSupportedPlayers - 1];
 	private static bool _restoreLocalAfterJoin;
 
@@ -52,6 +53,7 @@ internal static class PlayerSync
 		MpSession.Register(MsgId.PlayerAnimationRelayed, OnAnimationRelayed);
 		MpSession.OnTick += Tick;
 		MpSession.OnStopped += Release;
+		MpSession.OnStopped += PartyArrival.Reset;
 		FlightRecorder.GetRemotePuppetTelemetry = GetRemotePuppetTelemetry;
 	}
 
@@ -117,16 +119,28 @@ internal static class PlayerSync
 		{
 			return;
 		}
-		// The roster can arrive in the main menu, before the vanilla goat exists.
-		if (MpSession.IsClient && !MMTransition.IsPlaying && Slots.InPlayableScene &&
-			PlayerFarming.playersCount >= 2 && PlayerFarming.playersCount < PartySync.Layout.LocalByNet.Count &&
-			Time.unscaledTime >= _nextPartyCheck)
+		// Vanilla rebuilds only two actors when changing scenes, even on the host.
+		if (Time.unscaledTime >= _nextPartyCheck && !MMTransition.IsPlaying &&
+			!SceneSync.HasPending && !DungeonSync.InPlacePlayer && !BaseRoomSync.Placing &&
+			Slots.InPlayableScene && PlayerFarming.playersCount >= 2)
 		{
-			_nextPartyCheck = Time.unscaledTime + 2f;
-			Slots.EnsureRemoteSlot();
+			_nextPartyCheck = Time.unscaledTime + 0.5f;
+			int members = PartyArrival.Members();
+			PlayerFarming main = Slots.Local;
+			if (main != null && main.state != null && !main.GoToAndStopping &&
+				main.state.CURRENT_STATE != StateMachine.State.InActive && !LetterBox.IsPlaying && !MMConversation.isPlaying)
+			{
+				for (int slot = 1; slot < PartySlots.MaxSupportedPlayers; slot++)
+				{
+					if ((members & (1 << slot)) == 0 || Slots.ForSlot(slot) != null) continue;
+					_nextPartyCheck = Time.unscaledTime + 2f;
+					Slots.EnsureRemoteSlot();
+					break;
+				}
+			}
 		}
 		// With 2-4 players the "remote" side is a set of puppets, not one character.
-		List<PlayerFarming> remotes = Slots.RemotePlayers();
+		List<PlayerFarming> remotes = Slots.RemotePlayers(TickRemotes);
 		for (int r = 0; r < remotes.Count && r < _puppetOwners.Length; r++)
 		{
 			PlayerFarming remote = remotes[r];
@@ -183,6 +197,7 @@ internal static class PlayerSync
 		{
 			return;
 		}
+		PartyArrival.Tick(local);
 		// Preserve the fractional period at frame rates close to 60 Hz. Starting a
 		// fresh period every frame used to halve the rate on a slightly early frame.
 		_nextSnapshot = Mathf.Max(_nextSnapshot + SnapshotInterval, Time.unscaledTime + SnapshotInterval * 0.5f);
@@ -450,6 +465,7 @@ internal static class PlayerSync
 		{
 			return;
 		}
+		PartyArrival.Observe(sample.RoomEpoch, senderSlot, sample.State);
 		ApplyEquipment(remote, weapon, weaponLevel, curse, curseLevel);
 		ApplyAmmo(remote, ammo);
 		if (MpSession.IsHost && remote.health != null && !remote.IsKnockedOut)
@@ -741,6 +757,8 @@ internal static class PlayerSync
 
 	private static void Release()
 	{
+		_nextPartyCheck = 0f;
+		TickRemotes.Clear();
 		for (int i = 0; i < _puppetOwners.Length; i++)
 		{
 			if (_puppetOwners[i] != null) PlayerPuppet.Detach(_puppetOwners[i]);

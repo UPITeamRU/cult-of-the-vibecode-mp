@@ -34,7 +34,7 @@ internal static class BaseRoomSync
 
 	internal static bool Placing => _placingEpoch != 0;
 
-	public static bool IsDoorImmune => !SyncMutants.DisableRoomTransitionEpoch && Time.unscaledTime < _doorImmuneUntil;
+	public static bool IsDoorImmune => PartyArrival.Waiting || (!SyncMutants.DisableRoomTransitionEpoch && Time.unscaledTime < _doorImmuneUntil);
 
 	internal static void ClearPending()
 	{

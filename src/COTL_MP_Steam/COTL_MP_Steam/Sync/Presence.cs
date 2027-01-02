@@ -1,5 +1,4 @@
 using COTL_MP_Steam.Session;
-using Steamworks;
 using UnityEngine;
 
 namespace COTL_MP_Steam.Sync;
@@ -9,6 +8,7 @@ internal static class Presence
 	private static bool _forcedIndicators;
 
 	private static bool _previousIndicators;
+	private static float _nextRefresh;
 
 	public static void Register()
 	{
@@ -18,10 +18,11 @@ internal static class Presence
 
 	private static void Tick()
 	{
-		if (!MpSession.Connected)
+		if (!MpSession.Connected || Time.unscaledTime < _nextRefresh)
 		{
 			return;
 		}
+		_nextRefresh = Time.unscaledTime + 0.25f;
 		if (!_forcedIndicators && SettingsManager.Settings != null)
 		{
 			_previousIndicators = SettingsManager.Settings.Accessibility.CoopVisualIndicators;
@@ -33,9 +34,9 @@ internal static class Presence
 			if (!(player == null))
 			{
 				NameTag nameTag = player.GetComponent<NameTag>() ?? player.gameObject.AddComponent<NameTag>();
-				bool flag = player == Slots.Local;
-				nameTag.Text = (flag ? SteamFriends.GetPersonaName() : MpSession.PeerName);
-				nameTag.IsLocal = flag;
+				int slot = Slots.SlotOf(player);
+				string name = PartySync.NameFor(slot);
+				nameTag.SetIdentity(player, slot, string.IsNullOrWhiteSpace(name) ? "Player" : name);
 			}
 		}
 	}
@@ -68,6 +69,7 @@ internal static class Presence
 
 	private static void Restore()
 	{
+		_nextRefresh = 0f;
 		if (_forcedIndicators && SettingsManager.Settings != null)
 		{
 			SettingsManager.Settings.Accessibility.CoopVisualIndicators = _previousIndicators;

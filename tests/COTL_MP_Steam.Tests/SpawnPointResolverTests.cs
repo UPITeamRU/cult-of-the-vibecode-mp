@@ -8,6 +8,23 @@ namespace COTL_MP_Steam.Tests;
 [Collection(SyncMutantsCollection.Name)]
 public sealed class SpawnPointResolverTests
 {
+    [Theory]
+    [InlineData(EntryDirection.North)]
+    [InlineData(EntryDirection.West)]
+    [InlineData(EntryDirection.Center)]
+    public void PartyUsesDistinctSafeEntryPoints(EntryDirection direction)
+    {
+        var points = new List<NetVec3>();
+        for (int slot = 1; slot <= 3; slot++)
+        {
+            var spawn = SpawnPointResolver.ResolveGuestSpawn(NetVec3.Zero, direction, NetVec3.Zero,
+                TestRooms[0], 0.75f, 1.5f, slot);
+            Assert.True(spawn.InBounds);
+            Assert.All(points, previous => Assert.True(NetVec3.SqrDistance2D(previous, spawn.Position) > 0.25f));
+            points.Add(spawn.Position);
+        }
+    }
+
     private static readonly RoomBounds2D[] TestRooms =
     {
         // Standard rectangular dungeon room
