@@ -23,9 +23,10 @@ internal static class Slots
 	public static PlayerFarming Remote => Find(MpSession.IsClient);
 
 	/// <summary>All character slots that belong to other machines (puppets), in slot order.</summary>
-	public static List<PlayerFarming> RemotePlayers()
+	public static List<PlayerFarming> RemotePlayers(List<PlayerFarming> buffer = null)
 	{
-		List<PlayerFarming> result = new List<PlayerFarming>();
+		List<PlayerFarming> result = buffer ?? new List<PlayerFarming>(PartySlots.MaxSupportedPlayers - 1);
+		result.Clear();
 		List<PlayerFarming> players = PlayerFarming.players;
 		if (!MpSession.Active || players == null)
 		{

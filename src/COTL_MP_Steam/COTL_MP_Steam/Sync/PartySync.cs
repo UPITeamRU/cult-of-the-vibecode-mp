@@ -11,6 +11,19 @@ namespace COTL_MP_Steam.Sync;
 internal static class PartySync
 {
 	private static readonly PartySlots _slots = new PartySlots(PartySlots.MaxSupportedPlayers - 1);
+	private static readonly string[] Names = new string[PartySlots.MaxSupportedPlayers];
+
+	internal static string NameFor(int slot)
+	{
+		if (slot == Slots.LocalIndex) return MpSession.LocalPersonaName();
+		if (MpSession.IsClient && slot == 0) return MpSession.PeerName;
+		if (MpSession.IsHost)
+		{
+			foreach (RemotePeer peer in MpSession.Peers)
+				if (peer.Joined && peer.Slot == slot) return peer.Name;
+		}
+		return (uint)slot < Names.Length ? Names[slot] : null;
+	}
 	private static PartyLayout _layout = new PartyLayout(isClient: false, localSlot: 0);
 
 	internal static PartySlots Table => _slots;
@@ -28,6 +41,7 @@ internal static class PartySync
 
 	private static void Reset()
 	{
+		System.Array.Clear(Names, 0, Names.Length);
 		_slots.Clear();
 		_layout = new PartyLayout(MpSession.IsClient, 0);
 	}
@@ -105,19 +119,20 @@ internal static class PartySync
 
 	private static void OnRoster(NetReader reader)
 	{
+		if (!MpSession.IsClient) return;
 		uint epoch = reader.ReadUInt();
 		byte count = reader.ReadByte();
+		if (count >= Names.Length) return;
+		var names = new string[Names.Length];
 		List<int> guestSlots = new List<int>(count);
 		for (int i = 0; i < count; i++)
 		{
 			byte slot = reader.ReadByte();
-			reader.ReadString();
+			if (slot == 0 || slot >= Names.Length || names[slot] != null) return;
+			names[slot] = reader.ReadString();
 			guestSlots.Add(slot);
 		}
-		if (MpSession.IsHost)
-		{
-			return;
-		}
+		names.CopyTo(Names, 0);
 		_layout = new PartyLayout(isClient: true, MpSession.LocalSlot, guestSlots);
 		MpLog.Info($"party roster: {count} guest(s), slots [{string.Join(",", guestSlots)}], local slot {MpSession.LocalSlot}");
 		// A guest's extra puppets (other guests) are spawned on demand once the roster is known.

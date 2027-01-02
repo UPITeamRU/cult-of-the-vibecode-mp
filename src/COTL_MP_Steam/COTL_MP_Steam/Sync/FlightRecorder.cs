@@ -302,14 +302,21 @@ internal static class FlightRecorder
 			rec["visible"] = local != null && local.Spine != null && local.Spine.GetComponent<MeshRenderer>()?.enabled == true;
 			rec["time_scale"] = Time.timeScale;
 			var positions = new float[PartySlots.MaxSupportedPlayers][];
+			int visibleSlots = 0, taggedSlots = 0;
 			for (int i = 0; i < positions.Length; i++)
 			{
 				PlayerFarming player = Slots.ForSlot(i);
 				if (player == null || !player.gameObject.activeInHierarchy) continue;
 				Vector3 pos = player.transform.position;
 				positions[i] = new[] { Round3(pos.x), Round3(pos.y) };
+				if (player.Spine != null && player.Spine.gameObject.activeInHierarchy &&
+					player.Spine.GetComponent<MeshRenderer>()?.enabled == true) visibleSlots |= 1 << i;
+				if (player.GetComponent<NameTag>()?.MatchesSlot(i) == true) taggedSlots |= 1 << i;
 			}
 			rec["party_pos"] = positions;
+			rec["party_visible"] = visibleSlots;
+			rec["party_tagged"] = taggedSlots;
+			rec["arrival_wait"] = PartyArrival.Waiting;
 		}
 
 		if (!string.IsNullOrEmpty(ev))

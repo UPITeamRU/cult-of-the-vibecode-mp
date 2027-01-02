@@ -91,7 +91,7 @@ internal static class MpSession
 		}
 	}
 
-	private static string LocalPersonaName()
+	internal static string LocalPersonaName()
 	{
 		if (IsLocalLoopback)
 		{
