@@ -9,9 +9,9 @@ namespace COTL_MP_Steam.Sync;
 internal sealed class PlayerPuppet : MonoBehaviour
 {
 	private readonly SnapshotSmoother _smoother = new SnapshotSmoother(
-		snapDistance: 6f,
-		followSharpness: 26f,
-		maxLeadSeconds: 0.06f,
+		snapDistance: 2.25f,
+		followSharpness: 34f,
+		maxLeadSeconds: 0.09f,
 		maxSpeed: 18f,
 		stopDeadband: 0.02f,
 		velocityEmaAlpha: 0.35f,
@@ -21,6 +21,7 @@ internal sealed class PlayerPuppet : MonoBehaviour
 	private int _lastSnapCount;
 	private float _nextStaleLogAt;
 	private uint? _animationSeq;
+	private float _transitSeconds;
 
 	internal bool BeginAnimation(uint seq)
 	{
@@ -99,9 +100,12 @@ internal sealed class PlayerPuppet : MonoBehaviour
 		TeleportImmediate(position);
 	}
 
-	public bool Apply(SnapshotSample sample)
+	private static RoomBounds2D MotionBounds(NetVec3 owner) =>
+		SnapshotSmoother.PuppetBounds(DungeonSync.GetActiveRoomBounds(), owner, GameManager.IsDungeon(PlayerFarming.Location));
+
+	public bool Apply(SnapshotSample sample, int roundTripMs)
 	{
-		RoomBounds2D bounds = DungeonSync.GetActiveRoomBounds();
+		RoomBounds2D bounds = MotionBounds(sample.Position);
 		bool accepted = _smoother.Apply(sample, Time.unscaledTime, bounds);
 		if (!accepted)
 		{
@@ -119,6 +123,7 @@ internal sealed class PlayerPuppet : MonoBehaviour
 			return false;
 		}
 
+		_transitSeconds = Mathf.Clamp(roundTripMs * 0.0005f, 0f, 0.09f);
 		if (_smoother.SnapCount != _lastSnapCount && !_player.GoToAndStopping)
 		{
 			_lastSnapCount = _smoother.SnapCount;
@@ -157,7 +162,8 @@ internal sealed class PlayerPuppet : MonoBehaviour
 		}
 	}
 
-	private void Update()
+	// Apply the network pose after vanilla controllers and scripted Update calls.
+	private void LateUpdate()
 	{
 		if (!_smoother.HasTarget)
 		{
@@ -172,8 +178,8 @@ internal sealed class PlayerPuppet : MonoBehaviour
 			return;
 		}
 
-		RoomBounds2D bounds = DungeonSync.GetActiveRoomBounds();
-		NetVec3 stepped = _smoother.Step(Time.unscaledTime, Time.unscaledDeltaTime, bounds);
+		RoomBounds2D bounds = MotionBounds(_smoother.TargetPosition);
+		NetVec3 stepped = _smoother.Step(Time.unscaledTime, Time.unscaledDeltaTime, bounds, _transitSeconds);
 		TeleportImmediate(ToUnity(stepped));
 	}
 

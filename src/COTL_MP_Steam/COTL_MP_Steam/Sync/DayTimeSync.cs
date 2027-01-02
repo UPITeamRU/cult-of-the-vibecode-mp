@@ -1,3 +1,4 @@
+using COTL_MP_Steam.Core.Sync;
 using COTL_MP_Steam.Net;
 using COTL_MP_Steam.Session;
 using UnityEngine;
@@ -49,7 +50,8 @@ internal static class DayTimeSync
 			int location = (int)PlayerFarming.Location;
 			WeatherSystemController instance2 = WeatherSystemController.Instance;
 			byte weatherType = (byte)((instance2 != null) ? ((byte)instance2.CurrentWeatherType) : 0);
-			byte weatherStrength = (byte)((instance2 != null) ? ((byte)instance2.CurrentWeatherStrength) : 0);
+			// WeatherStrength.Dusting is -1; transmit as signed byte so it never turns into 255 on the guest.
+			byte weatherStrength = (instance2 != null) ? WeatherWire.EncodeStrength((int)instance2.CurrentWeatherStrength) : (byte)0;
 			bool hasWeather = instance2 != null;
 			MpSession.Send(MsgId.DayTime, (NetWriter w) =>
 			{
@@ -72,7 +74,7 @@ internal static class DayTimeSync
 		int location = reader.ReadInt();
 		bool flag = reader.ReadBool();
 		byte type = reader.ReadByte();
-		byte strength = reader.ReadByte();
+		sbyte strength = WeatherWire.DecodeStrength(reader.ReadByte());
 		if (!MpSession.IsClient || !MpSession.Connected)
 		{
 			return;

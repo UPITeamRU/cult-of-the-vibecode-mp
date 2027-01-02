@@ -233,6 +233,7 @@ internal static class InteractSync
 		MpSession.OnTick += ResourceChestSync.Tick;
 		BerrySync.Register();
 		MpSession.OnStopped += ResourceChestSync.Reset;
+		MpSession.OnPeerLeft += ResourceChestSync.Forget;
 		MpSession.OnStopped += () =>
 		{
 			_nextActionReqId = 0;
@@ -722,14 +723,14 @@ internal static class InteractSync
 		return reqId;
 	}
 
-	private static void SendActionResult(ushort reqId, GuestActionOp op, bool accepted, string reason = "", int extra0 = 0, int extra1 = 0, Vector3 pos = default)
+	private static void SendActionResult(ushort reqId, GuestActionOp op, bool accepted, string reason = "", int extra0 = 0, int extra1 = 0, Vector3 pos = default, RemotePeer recipient = null)
 	{
 		if (!MpSession.IsHost || !MpSession.Connected)
 		{
 			return;
 		}
 		string safeReason = reason ?? "";
-		MpSession.Send(MsgId.GuestActionResult, (NetWriter w) =>
+		void Write(NetWriter w)
 		{
 			w.WriteUShort(reqId);
 			w.WriteByte((byte)op);
@@ -738,7 +739,9 @@ internal static class InteractSync
 			w.WriteInt(extra0);
 			w.WriteInt(extra1);
 			w.WriteVector3(pos);
-		}, reliable: true);
+		}
+		if (recipient != null) MpSession.SendTo(recipient, MsgId.GuestActionResult, Write, reliable: true);
+		else MpSession.Send(MsgId.GuestActionResult, Write, reliable: true);
 	}
 
 	private static void OnGuestActionResult(NetReader reader)
@@ -809,7 +812,7 @@ internal static class InteractSync
 		}
 	}
 
-	private static void OnGuestAction(NetReader reader)
+	private static void OnGuestAction(RemotePeer peer, NetReader reader)
 	{
 		ushort reqId = reader.ReadUShort();
 		GuestActionOp op = (GuestActionOp)reader.ReadByte();
@@ -842,12 +845,12 @@ internal static class InteractSync
 		Replaying = true;
 		try
 		{
-			HandleGuestActionOnHost(reqId, op, structureId, structureType, pos, arg0, arg1, arg2, strArg);
+			HandleGuestActionOnHost(peer, reqId, op, structureId, structureType, pos, arg0, arg1, arg2, strArg);
 		}
 		catch (Exception ex)
 		{
 			MpLog.Warn($"handling guest action {op} #{reqId}: {ex.Message}");
-			SendActionResult(reqId, op, accepted: false, "Action failed on host");
+			SendActionResult(reqId, op, accepted: false, "Action failed on host", recipient: peer);
 		}
 		finally
 		{
@@ -855,14 +858,14 @@ internal static class InteractSync
 		}
 	}
 
-	private static void HandleGuestActionOnHost(ushort reqId, GuestActionOp op, int structureId, StructureBrain.TYPES structureType, Vector3 pos, int arg0, int arg1, int arg2, string strArg)
+	private static void HandleGuestActionOnHost(RemotePeer peer, ushort reqId, GuestActionOp op, int structureId, StructureBrain.TYPES structureType, Vector3 pos, int arg0, int arg1, int arg2, string strArg)
 	{
 		switch (op)
 		{
 		case GuestActionOp.CollectResources:
 		{
-			bool paid = ResourceChestSync.Collect(structureId, structureType, pos, (uint)arg0, (uint)arg1, arg2 != 0, out int item, out int count);
-			SendActionResult(reqId, op, paid, "", item, count);
+			bool paid = ResourceChestSync.Collect(peer, structureId, structureType, pos, (uint)arg0, (uint)arg1, arg2 != 0, out int item, out int count);
+			SendActionResult(reqId, op, paid, "", item, count, recipient: peer);
 			return;
 		}
 		case GuestActionOp.PickBerries:

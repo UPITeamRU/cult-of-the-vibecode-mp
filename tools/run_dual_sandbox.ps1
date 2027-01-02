@@ -18,7 +18,7 @@ param(
     [ValidateSet("Release", "Debug")]
     [string]$BuildConfig = "Release",
     [switch]$PrepareOnly,
-    [ValidateSet("S01_HandshakeAndBaseSync","S00_MainMenu","S02_BaseDoors","S03_DungeonEntry","S04_Revive","S05_CultReturn","S06_BaseResources","S07_EnemyVisibility","S08_PartyJoin","S09_PentagramReturn")]
+    [ValidateSet("S01_HandshakeAndBaseSync","S00_MainMenu","S02_BaseDoors","S03_DungeonEntry","S04_Revive","S05_CultReturn","S06_BaseResources","S07_EnemyVisibility","S08_PartyJoin","S09_PentagramReturn","S10_CoopActivities","S11_FirstSnow")]
     [string]$Scenario = "S01_HandshakeAndBaseSync",
     [ValidateRange(2,4)][int]$PartySize = 3,
     [switch]$Chaos,
@@ -298,6 +298,112 @@ function Invoke-BridgeCommand {
     return $reply
 }
 
+function Test-FirstSnow {
+    $initial = Invoke-BridgeCommand $HostBridgePort 'SNOW_SETUP' 8000
+    $sent = $false
+    $seen = $false
+    $seenAt = $null
+    $talk = $false
+    $previous = ''
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 450
+        $h = Invoke-BridgeCommand $HostBridgePort 'SNOW_PROBE'
+        $g = Invoke-BridgeCommand $GuestBridgePort 'SNOW_PROBE'
+        if (!$h -or !$g) { continue }
+        $summary = "stage $($h.stage)/$($g.stage) mushrooms $($h.mushrooms)/$($g.mushrooms) snow $($h.snow)/$($g.snow) weather $($h.weather)($($h.strength))/$($g.weather)($($g.strength)) dialog $($h.talk)/$($g.talk) blocked $($h.blocked)/$($g.blocked) decor $($h.decor)/$($g.decor) state $($h.state)/$($g.state)"
+        if ($summary -ne $previous) { Write-Output "[sandbox] $summary"; $previous = $summary }
+        if (!$h.dlc -or !$g.dlc -or !$h.altar -or !$g.altar) { throw "Woolhaven shrine unavailable. Host $h guest $g" }
+        if (!$sent -and $h.near -and $h.state -eq 'Idle' -and $g.mushrooms -eq $initial.mushrooms) {
+            $null = Invoke-BridgeCommand $HostBridgePort 'SNOW_OFFER'
+            $sent = $true
+        }
+        if ($g.talk) { $talk = $true }
+        if ($g.weather -eq 'Snowing' -and $g.strength -eq 'Dusting' -and $g.snow -eq 1) {
+            $seen = $true
+            if (!$seenAt) { $seenAt = Get-Date }
+        }
+        if ($seen -and $g.weather -eq 'Snowing' -and $g.strength -ne 'Dusting') {
+            throw "Guest snow strength corrupted after DayTimeSync: $($g.strength)"
+        }
+        if ($sent -and $h.stage -eq 1) {
+            $null = Invoke-BridgeCommand $HostBridgePort 'SNOW_ADVANCE'
+            $snowSettled = $seenAt -and ((Get-Date) - $seenAt).TotalSeconds -ge 2.0
+            if ($seen -and $snowSettled -and $talk -and $h.snow -eq 1 -and $g.snow -eq 1 -and
+                    $g.weather -eq 'Snowing' -and $g.strength -eq 'Dusting' -and !$h.blocked -and !$g.blocked -and
+                    $g.stage -eq 1 -and $h.mushrooms -eq ($initial.mushrooms - 5) -and $h.mushrooms -eq $g.mushrooms -and
+                    $h.decor -and $g.decor -and $g.state -eq 'Idle' -and $h.state -eq 'Idle') {
+                Write-Output "[sandbox] First snow (Dusting), dialogue and decoration mirrored, both players released"
+                return
+            }
+        }
+    }
+    throw "First snow timed out. $previous"
+}
+
+function Test-CoopActivities {
+    $initial = Invoke-BridgeCommand $HostBridgePort 'COOP_STATUE' 8000
+    $step = 'statue'
+    $completeBy = $null
+    $reelHoldUntil = $null
+    $previous = ''
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 350
+        $h = Invoke-BridgeCommand $HostBridgePort 'COOP_PROBE'
+        $g = Invoke-BridgeCommand $GuestBridgePort 'COOP_PROBE'
+        if (!$h -or !$g) { continue }
+        $summary = "$step $($h.location)/$($g.location) stock $($h.stock)/$($g.stock) crystals $($h.crystals)/$($g.crystals) fishing $($g.fishing) lb=$($g.letterbox) fa=$($g.fishingActive) distance $([math]::Round($g.distance,1)) fish $($h.fish)/$($g.fish) total $($h.total)/$($g.total)"
+        if ($summary -ne $previous) { Write-Output "[sandbox] $summary"; $previous = $summary }
+        if ($step -eq 'reward' -and $g.fishing -eq 'Idle' -and !$completeBy) { $completeBy = (Get-Date).AddSeconds(10) }
+        if ($completeBy -and (Get-Date) -gt $completeBy) { throw "Reward missing after a completed catch. $previous" }
+        if ($step -eq 'statue' -and $g.full -and $g.stock -eq 1) {
+            $null = Invoke-BridgeCommand $GuestBridgePort 'COOP_COLLECT'
+            $step = 'collect'
+        } elseif ($step -eq 'collect' -and $h.stock -eq 0 -and $g.stock -eq 0 -and !$h.full -and !$g.full -and
+                  $h.crystals -eq ($initial.crystals + 3) -and $g.crystals -eq $h.crystals) {
+            $null = Invoke-BridgeCommand $HostBridgePort 'COOP_SHORE'
+            $step = 'shore'
+            Start-Sleep -Seconds 5
+        } elseif ($step -eq 'shore' -and $h.ready -and $g.ready -and $g.standing -and $h.standing) {
+            $null = Invoke-BridgeCommand $GuestBridgePort 'COOP_WALK'
+            $step = 'pier'
+        } elseif ($step -eq 'pier' -and $g.distance -ge 0 -and $g.distance -le [math]::Max(2.5, [double]$g.activate + 0.5) -and $g.standing) {
+            $null = Invoke-BridgeCommand $GuestBridgePort 'COOP_FISH'
+            $step = 'cast'
+        } elseif ($step -eq 'cast' -and $g.fishing -eq 'Aiming') {
+            $null = Invoke-BridgeCommand $GuestBridgePort 'COOP_FISH'
+            $step = 'hook'
+        } elseif ($step -eq 'hook' -and $g.fishing -eq 'Reeling') {
+            $null = Invoke-BridgeCommand $GuestBridgePort 'COOP_FISH'
+            $step = 'reel'
+        } elseif ($step -in 'hook','reel' -and $g.fishing -eq 'Attacking') {
+            # Hold active reeling past CutsceneSync's 7s letterbox-autofree threshold to prove fishing is never aborted.
+            if (!$reelHoldUntil) {
+                $reelHoldUntil = (Get-Date).AddSeconds(8.5)
+                $step = 'reelHold'
+            }
+        } elseif ($step -eq 'reelHold') {
+            if ($g.fishing -ne 'Attacking' -or !$g.letterbox -or !$g.fishingActive -or $g.standing) {
+                throw "Fishing interrupted during 8.5s reel hold! $summary"
+            }
+            if ((Get-Date) -lt $reelHoldUntil) {
+                $null = Invoke-BridgeCommand $GuestBridgePort 'COOP_REEL_HOLD'
+            } else {
+                $null = Invoke-BridgeCommand $GuestBridgePort 'COOP_FISH'
+                $step = 'reward'
+            }
+        } elseif ($step -eq 'reward' -and $g.fishing -eq 'Idle' -and $g.total -eq ($initial.total + 1) -and
+                  $h.total -eq $g.total -and $h.fish -eq ($initial.fish + 2) -and $h.fish -eq $g.fish) {
+            $hv = Invoke-BridgeCommand $HostBridgePort 'GET_STATE'
+            $gv = Invoke-BridgeCommand $GuestBridgePort 'GET_STATE'
+            if (!$hv -or !$gv -or (Get-PlanarDistance $hv.lpos $gv.rpos) -ge 0.25 -or
+                    (Get-PlanarDistance $gv.lpos $hv.rpos) -ge 0.25) { throw 'Players disagree on final pier positions' }
+            Write-Output "[sandbox] Statue and fishing (after 8.5s reel hold) paid exactly once. Both pier positions match within 0.25 units."
+            return
+        }
+    }
+    throw "Activity timed out at $previous"
+}
+
 function Get-PlanarDistance($A, $B) {
     $dx = $A[0] - $B[0]
     $dy = $A[1] - $B[1]
@@ -404,7 +510,8 @@ try {
 
     $partyTest = $Scenario -in 'S08_PartyJoin','S09_PentagramReturn'
     $scriptedInput = if (!$KeepRunning) { '--mp-scripted-input' } else { '' }
-    $smallSandbox = if ($partyTest -and $PartySize -eq 4) { '--mp-small-sandbox' } else { '' }
+    $smallSandbox = if (($partyTest -and $PartySize -eq 4) -or $Scenario -in 'S10_CoopActivities','S11_FirstSnow') { '--mp-small-sandbox' } else { '' }
+    if ($Scenario -in 'S10_CoopActivities','S11_FirstSnow' -and ($SaveFixtureDir -or $KeepRunning)) { throw "This test requires a disposable scripted world" }
     if ($Scenario -eq 'S09_PentagramReturn' -and $SaveFixtureDir) { throw "S09 requires a disposable quick-start world" }
     if ($partyTest -and $Chaos) { throw "The UDP chaos proxy supports only one guest." }
     Acquire-SlotLock
@@ -608,7 +715,7 @@ try {
                     if ($stage -eq "sync") {
                         $origin = $g.lpos
                         $move = [string]::Format([cultureinfo]::InvariantCulture, 'MOVE_TO {0} {1}', ($origin[0] + 1.5), $origin[1])
-                        if (!(Invoke-BridgeCommand $GuestBridgePort $move)) { throw "Guest move failed" }
+                        if (!(Invoke-BridgeCommand $GuestBridgePort $move 8000)) { throw "Guest move failed" }
                         $stage = "walk"
                     } elseif ($stage -eq "walk") {
                         $distance = Get-PlanarDistance $g.lpos $origin
@@ -616,6 +723,9 @@ try {
                         Write-Output "[sandbox] Guest walked $distance units, both peers agree on both positions within 0.25 units"
                         if ($partyTest) {
                             $stage = if ($PartySize -gt 2) { 'nextGuest' } else { 'passed' }
+                        } elseif ($Scenario -in 'S10_CoopActivities','S11_FirstSnow') {
+                            if ($Scenario -eq 'S11_FirstSnow') { Test-FirstSnow } else { Test-CoopActivities }
+                            $stage = 'passed'
                         } elseif ($Scenario -eq 'S06_BaseResources') {
                             $fixture = Invoke-BridgeCommand $HostBridgePort 'BASE_FIXTURE' 8000
                             $ids = "$($fixture.id) $($fixture.follower)"

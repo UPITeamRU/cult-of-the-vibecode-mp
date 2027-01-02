@@ -338,6 +338,10 @@ internal static class StructureDataSync
 			Diagnostics.Count("structdata-shown");
 			_shownCount++;
 			int num3 = Total(data.Inventory);
+			if (structureBrain is Structures_OfferingShrine)
+				foreach (var shrine in Interaction_OfferingShrine.Shrines)
+					if (shrine != null && shrine.Structure?.Brain == structureBrain)
+						shrine.ShowItem();
 			if (num3 > num)
 			{
 				structureBrain.OnItemDeposited?.Invoke();

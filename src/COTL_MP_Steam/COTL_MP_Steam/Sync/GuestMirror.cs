@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using COTL_MP_Steam.Core.Sync;
 using COTL_MP_Steam.Net;
 using COTL_MP_Steam.Session;
 using HarmonyLib;
@@ -363,7 +364,7 @@ internal static class GuestMirror
 		return null;
 	}
 
-	public static void HostWeatherIs(byte type, byte strength)
+	public static void HostWeatherIs(byte type, sbyte strength)
 	{
 		if (!Active)
 		{
@@ -374,8 +375,9 @@ internal static class GuestMirror
 		{
 			return;
 		}
-		int num = (type << 8) | strength;
-		if (((uint)((int)instance.CurrentWeatherType << 8) | (uint)instance.CurrentWeatherStrength) == (uint)num)
+		int num = WeatherWire.PackKey(type, strength);
+		int current = WeatherWire.PackKey((byte)instance.CurrentWeatherType, (sbyte)instance.CurrentWeatherStrength);
+		if (current == num)
 		{
 			_hostWeather = num;
 		}
