@@ -78,16 +78,16 @@
 
 ### 4. Боёвка, враги, боссы, союзники, FX, HP/ревайв, награды (`C-*`)
 
-- [ ] `C-P0-01` [P0] Глобальное 0.5s окно `VisualSync._mirroringUntil` отравляет реальные снаряды, заклинания и пул Хоста
+- [x] `C-P0-01` [P0] Глобальное 0.5s окно `VisualSync._mirroringUntil` отравляет реальные снаряды, заклинания и пул Хоста *(ветка `fix/visual-mirror-pool`)*
 - [ ] `C-P0-02` [P0] Зеркальные проклятия (`Spell_Teleport`, `BarrierAbility`, `BlastPush`, `Vortex`, `Fireball`/`Tentacle`/`ProjectileAOE`) пробивают изоляцию
 - [x] `C-P0-03` [P0] (`fix/explosion-pool-sync`) Пулы `Explosion` / `LightningRingExplosion` навсегда отравлены в `VisualSync.Mirrored` на Госте
-- [ ] `C-P0-04` [P0] Бесконечный loop спавна и загрязнение `Health.team2` в `AllySync.OnSpawn`
-- [ ] `C-P0-05` [P0] `EnemyPuppetPatches` пропускает `Awake`/`OnEnable` pre-base, `OnHit`/`OnDie`, `damageColliderEvents` и `Spine.Event`
+- [x] `C-P0-04` [P0] Бесконечный loop спавна и загрязнение `Health.team2` в `AllySync.OnSpawn` *(ветка `fix/enemy-ally-puppets`, `de8b6c2`)*
+- [x] `C-P0-05` [P0] `EnemyPuppetPatches` пропускает `Awake`/`OnEnable` pre-base, `OnHit`/`OnDie`, `damageColliderEvents` и `Spine.Event` *(ветка `fix/enemy-ally-puppets`, `de8b6c2`)*
 - [ ] `C-P0-06` [P0] Рассинхрон `ReviveStateMachine`: тихий KO Хоста, потеря реальных KO и снос i-frames в `WakeFully`
 - [ ] `C-P0-07` [P0] `SharedRewards`: рассинхрон RNG сундуков и вечная блокировка подиумов на Run 2 (нет `RoomEpoch`/run ID)
 - [ ] `C-P1-01` [P1] `MiniBossSync`: зависание не-`FirstMiniBossIntro`, сброс `_host`, удаление закопанного босса
-- [ ] `C-P1-02` [P1] `EnemyMatchRegistry.ReconcileAll`: `pass2` воскрешает `HiddenAsOrphan`, `bossFallback` мешает боссов с обычными
-- [ ] `C-P1-03` [P1] `EnemySync.OnDied` без `BreakBlocking`, `ForceKill` и сброса `InActive`
+- [x] `C-P1-02` [P1] `EnemyMatchRegistry.ReconcileAll`: `pass2` воскрешает `HiddenAsOrphan`, `bossFallback` мешает боссов с обычными *(ветка `fix/enemy-ally-puppets`, `de8b6c2`)*
+- [x] `C-P1-03` [P1] `EnemySync.OnDied` без `BreakBlocking`, `ForceKill` и сброса `InActive` *(ветка `fix/enemy-ally-puppets`, `de8b6c2`)*
 - [ ] `C-P1-04` [P1] Многочастные боссы: коллизии `PathOf`, капы 4/96, джиттер `OnPartMove`, пробелы `Resend` и утечка `SpawnPuppet`
 - [ ] `C-P1-05` [P1] `HealthSync.OnDamageRequest`: `dealDamageImmediately: false`, нет эпохи для `b==0`, `Slots.Remote` self-reflection
 - [ ] `C-P1-06` [P1] Гонки `PlayerHealth` vs `PlayerHearts`: `_holdHostUntil`, двойной срез `totalHP`+`HP`, 1s blackout, отмена wipe
@@ -152,6 +152,25 @@
 > - **Изменения протокола:** нет / повышен `Protocol.Version` до N (что поменялось в wire).
 > - **Проверка:** какие команды/тесты/сценарии прогнаны и их результат.
 > ```
+
+### 2027-01-02 — `fix/visual-mirror-pool` — Antigravity (Gemini)
+- **Закрытые ID:** `C-P0-01`.
+- **Что изменено:**
+  - `MirroredEffectPool.cs` (`COTL_MP_Steam.Core`): добавлен реэнтерабельный call-stack scope (`EnterMirrorScope`/`ExitMirrorScope`) вместо глобального 0.5s окна и одноразовый снимок исходных флагов пула `ProjectilePoolSnapshot` (`IsProjectilesParent`, `Explosive`, `canParry`, `CanKnockBack`, `homeInOnTarget`, `temporaryHomeInOnTarget`, `angleNoiseAmplitude`) на время аренды.
+  - `MirroredEffectLease.cs`, `VisualSync.cs`, `MirroredEffectPatches.cs`: удалён `VisualSync._mirroringUntil`; синхронные спавны проклятий и гостевых клонов снарядов помечаются внутри `EnterMirrorScope()`, отложенные эффекты (включая `Spell_Fireball_Swarm`) определяются по удалённому владельцу (`IsRemoteOwnedEffect` + перехваты `Projectile.Start` и `SetOwner` для `Projectile`/`Tentacle`/`MortarBomb`/`MegaSlash`/`BlastPush`/`BarrierAbility`). При `ProjectileDisabled`, `OnDisable`/`OnDestroy` (через `MirroredEffectLease`), `OnProjectileGone`, повторной активации и `OnStopped` зеркальная метка снимается и флаги `Projectile` восстанавливаются **и на Хосте, и на Госте**; `HostProjectileTick` дополнительно пропускает `Mirrored`.
+  - `MirroredEffectPoolTests.cs`: добавлены xUnit-тесты на отсутствие утечки за пределы scope и 100 циклов переиспользования пула с восстановлением флагов.
+- **Изменения протокола:** нет (`Protocol.Version` остаётся 51).
+- **Проверка:** `.\tools\deploy_mod.ps1 -Build` (Release) — 0 ошибок, 0 предупреждений; xUnit `103/103`; `verify_patches.ps1` — `422/422` статических Harmony-патчей (0 проблем) + статическая проверка `14/14` динамических целей `MirroredEffectPatches` по `Assembly-CSharp.dll`. В живой игре не запускалось.
+
+### 2027-01-02 — `fix/enemy-ally-puppets` (`de8b6c2`) — Antigravity (Gemini)
+- **Закрытые ID:** `C-P0-04`, `C-P0-05`, `C-P1-02`, `C-P1-03`.
+- **Что изменено:**
+  - `AllySync.cs`, `EnemySync.cs`, `EnemyPatches.cs`, `EnemyPuppetRoutinePatches.cs`: добавлен реэнтерабельный guard `_spawningDepth` вокруг `ObjectPool.Spawn`, ранняя пометка `AllySync.MarkPuppetEarly` до срабатывания `OnEnable`/`EnemySync.OnEnemyEnabled`/`AllySync.OnUnitEnabled` (убран бесконечный loop спавна), перевод заспавненного союзника из `Health.team2` в `Health.Team.PlayerTeam` через `Health.AddToTeam` с безопасным восстановлением исходной команды/флагов перед возвратом в пул и блокировка корутин союзных кукол.
+  - `EnemyPatches.cs`, `EnemyPuppetPatches.cs`, `EnemySync.cs`: добавлены ранние префиксы `OnEnable` (121 подкласс `UnitObject`) до `base.OnEnable()`, подавление локального ролла модификаторов на Госте в `UnitObject.Awake`/`MiniBossController.Awake`/`DoubleMinibossController.Awake` + идемпотентный `ApplyModifierSafe`, блокировка `UnitObject.OnHit`/`OnDie` и 112 подклассовых `OnHit` на куклах, подавление `ColliderEvents` (`SetActive`/триггеры/коллизии) и `Spine.AnimationState.add_Event` для кукол.
+  - `EnemyMatchRegistry.cs`, `EnemyMatchRegistryTests.cs`: `ReconcileAll` больше не воскрешает `HiddenAsOrphan`, ограничивает `pass2` радиусом `DefaultPass2MaxRadius = 18f`, требует совпадения `local.IsBoss == host.IsBoss` в `pass1`/`bossFallback`/`pass2`, а `ShouldHideOrphan` согласован с этим условием.
+  - `EnemySync.cs`: `OnDied` переведён на общий `ForceKillHealth` с `BreakBlocking: true`, `Health.AttackFlags.ForceKill`, сбросом `StateMachine.State.InActive` и `IsCharmedBuffer`, нейтральным `attacker = health.gameObject`, сохранением предыдущего `HealthSync.Bypass` и откатом `value.Died = false` при `CurrentHP > 0f`.
+- **Изменения протокола:** нет (`Protocol.Version` остаётся 51).
+- **Проверка:** `.\tools\deploy_mod.ps1 -Build` (Release) — 0 ошибок, 0 предупреждений; xUnit `103/103` (включая 3 новых регрессионных теста `EnemyMatchRegistryTests`); `verify_patches.ps1` — `436/436` статических Harmony-патчей (0 проблем) + статическая проверка `121` динамического `OnEnable` и `112` `OnHit` по `Assembly-CSharp.dll`. В живой игре не запускалось (параллельно открыта песочница/ветка Codex).
 
 ### 2027-01-02 — `fix/pentagram-return` — Codex
 - **Закрытые ID:** `M-P1-07`.

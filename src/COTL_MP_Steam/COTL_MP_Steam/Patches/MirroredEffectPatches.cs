@@ -26,13 +26,19 @@ internal static class MirroredEffectPatches
 		}
 	}
 
-	private static readonly EffectEntry[] Entries = new EffectEntry[7]
+	private static readonly EffectEntry[] Entries = new EffectEntry[14]
 	{
 		new EffectEntry("Projectile", "OnEnable", Type.EmptyTypes),
+		new EffectEntry("Projectile", "Start", Type.EmptyTypes),
+		new EffectEntry("Projectile", "SetOwner", new Type[1] { typeof(GameObject) }),
 		new EffectEntry("Tentacle", "OnEnable", Type.EmptyTypes),
-		new EffectEntry("GoopBomb", "OnEnable", Type.EmptyTypes),
+		new EffectEntry("Tentacle", "SetOwner", new Type[1] { typeof(GameObject) }),
+		new EffectEntry("MortarBomb", "OnEnable", Type.EmptyTypes),
+		new EffectEntry("MortarBomb", "SetOwner", new Type[1] { typeof(GameObject) }),
 		new EffectEntry("MegaSlash", "OnEnable", Type.EmptyTypes),
+		new EffectEntry("MegaSlash", "SetOwner", new Type[1] { typeof(GameObject) }),
 		new EffectEntry("BlastPush", "Start", Type.EmptyTypes),
+		new EffectEntry("BlastPush", "SetOwner", new Type[1] { typeof(GameObject) }),
 		new EffectEntry("BarrierAbility", "Setup", new Type[5]
 		{
 			typeof(GameObject),
@@ -41,6 +47,7 @@ internal static class MirroredEffectPatches
 			typeof(float),
 			typeof(float)
 		}),
+		new EffectEntry("BarrierAbility", "SetOwner", new Type[1] { typeof(GameObject) }),
 		new EffectEntry("Vortex", "Start", Type.EmptyTypes)
 	};
 

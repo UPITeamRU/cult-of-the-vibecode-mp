@@ -38,9 +38,9 @@ internal static class VisualSync
 		public float SeenAt;
 	}
 
-	private static readonly string[] EffectTypeNames = new string[7] { "Projectile", "Tentacle", "BlastPush", "GoopBomb", "MegaSlash", "BarrierAbility", "Vortex" };
-
 	private static readonly HashSet<GameObject> Mirrored = new HashSet<GameObject>();
+
+	private static readonly MirroredEffectPool MirrorPool = new MirroredEffectPool();
 
 	private static readonly Dictionary<int, GameObject> Clones = new Dictionary<int, GameObject>();
 
@@ -52,15 +52,9 @@ internal static class VisualSync
 
 	private static readonly HashSet<string> Unresolved = new HashSet<string>();
 
-	private static Type[] _effectTypes;
-
 	private static int _nextProjectileId;
 
 	internal static bool Replaying;
-
-	private const float MirrorWindow = 0.5f;
-
-	private static float _mirroringUntil;
 
 	private static TrackEntry _lastTrack;
 
@@ -96,7 +90,7 @@ internal static class VisualSync
 
 	public static void Register()
 	{
-		MpSession.Register(MsgId.CurseCast, OnCurseCast);
+		MpSession.Register(MsgId.CurseCast, (RemotePeer peer, NetReader reader) => OnCurseCast(peer, reader));
 		MpSession.Register(MsgId.Swipe, OnSwipe);
 		MpSession.Register(MsgId.PlayerTrack, (RemotePeer peer, NetReader reader) => OnPlayerTrack(peer, reader));
 		MpSession.Register(MsgId.PlayerTrackRelayed, OnTrackRelayed);
@@ -106,7 +100,15 @@ internal static class VisualSync
 		MpSession.OnTick += ShareProjectileMoves;
 		MpSession.OnStopped += () =>
 		{
+			foreach (GameObject mirrored in Mirrored.ToList())
+			{
+				if (mirrored != null)
+				{
+					ReleaseMirroredObject(mirrored);
+				}
+			}
 			Mirrored.Clear();
+			MirrorPool.Reset();
 			Clones.Clear();
 			HostIds.Clear();
 			SentMotions.Clear();
@@ -191,11 +193,134 @@ internal static class VisualSync
 		}
 	}
 
+	private static bool IsRemotePlayerObject(GameObject obj)
+	{
+		if (obj == null || !MpSession.Connected)
+		{
+			return false;
+		}
+		PlayerFarming pf = obj.GetComponent<PlayerFarming>() ?? obj.GetComponentInParent<PlayerFarming>();
+		return pf != null && Slots.IsRemote(pf);
+	}
+
+	private static bool IsRemoteOwnedEffect(Component effect)
+	{
+		if (effect == null || !MpSession.Connected)
+		{
+			return false;
+		}
+		if (effect is Projectile projectile)
+		{
+			if (projectile.Owner != null && IsRemotePlayerObject(projectile.Owner.gameObject))
+			{
+				return true;
+			}
+			return IsRemotePlayerObject(projectile.GetOwner());
+		}
+		if (effect is Tentacle tentacle)
+		{
+			return IsRemotePlayerObject(tentacle.GetOwner());
+		}
+		if (effect is MortarBomb mortarBomb)
+		{
+			return IsRemotePlayerObject(mortarBomb.GetOwner());
+		}
+		if (effect is MegaSlash megaSlash)
+		{
+			return IsRemotePlayerObject(megaSlash.GetOwner());
+		}
+		if (effect is BlastPush blastPush)
+		{
+			return IsRemotePlayerObject(blastPush.GetOwner());
+		}
+		if (effect is BarrierAbility barrier)
+		{
+			return IsRemotePlayerObject(barrier.GetOwner());
+		}
+		return false;
+	}
+
+	private static void CaptureProjectileFlagsIfNeeded(Projectile projectile)
+	{
+		if (projectile == null)
+		{
+			return;
+		}
+		int key = projectile.gameObject.GetInstanceID();
+		MirrorPool.SaveOriginalFlagsIfNeeded(key, new ProjectilePoolSnapshot(
+			projectile.IsProjectilesParent,
+			projectile.Explosive,
+			projectile.canParry,
+			projectile.CanKnockBack,
+			projectile.homeInOnTarget,
+			projectile.temporaryHomeInOnTarget,
+			projectile.angleNoiseAmplitude));
+	}
+
+	private static void ApplyMirroredEffect(Component effect)
+	{
+		if (effect == null)
+		{
+			return;
+		}
+		GameObject go = effect.gameObject;
+		bool newlyMarked = Mirrored.Add(go);
+		MirrorPool.Mark(go.GetInstanceID());
+		MirroredEffectLease.Attach(go);
+		if (effect is Projectile projectile)
+		{
+			CaptureProjectileFlagsIfNeeded(projectile);
+			projectile.IsProjectilesParent = true;
+			projectile.Explosive = false;
+			projectile.canParry = false;
+			projectile.CanKnockBack = false;
+		}
+		if (newlyMarked)
+		{
+			Diagnostics.Count("curse-effect-marked");
+		}
+	}
+
+	internal static void ReleaseMirroredObject(GameObject target)
+	{
+		if (target == null)
+		{
+			return;
+		}
+		Mirrored.Remove(target);
+		MirroredEffectLease.ClearActive(target);
+		if (MirrorPool.TryRelease(target.GetInstanceID(), out ProjectilePoolSnapshot saved, out bool hasSaved) && hasSaved)
+		{
+			Projectile projectile = target.GetComponent<Projectile>();
+			if (projectile != null)
+			{
+				projectile.IsProjectilesParent = saved.IsProjectilesParent;
+				projectile.Explosive = saved.Explosive;
+				projectile.canParry = saved.CanParry;
+				projectile.CanKnockBack = saved.CanKnockBack;
+				projectile.homeInOnTarget = saved.HomeInOnTarget;
+				projectile.temporaryHomeInOnTarget = saved.TemporaryHomeInOnTarget;
+				projectile.angleNoiseAmplitude = saved.AngleNoiseAmplitude;
+			}
+		}
+	}
+
 	public static void MarkIfMirroring(Component effect)
 	{
-		if (effect != null && Time.unscaledTime <= _mirroringUntil)
+		if (effect == null)
 		{
-			Mirrored.Add(effect.gameObject);
+			return;
+		}
+		if (MirrorPool.ShouldMarkOnAppear(IsRemoteOwnedEffect(effect)))
+		{
+			ApplyMirroredEffect(effect);
+			return;
+		}
+		// Defensive reuse guard: if a pooled projectile was reactivated for a real owner
+		// without passing through OnDisable, clear any stale mirrored state immediately.
+		if (effect is Projectile && (Mirrored.Contains(effect.gameObject) || MirrorPool.IsMarked(effect.gameObject.GetInstanceID())))
+		{
+			ReleaseMirroredObject(effect.gameObject);
 		}
 	}
 
@@ -204,6 +329,7 @@ internal static class VisualSync
 		if (target != null)
 		{
 			Mirrored.Add(target);
+			MirrorPool.Mark(target.GetInstanceID());
 		}
 	}
 
@@ -225,77 +351,40 @@ internal static class VisualSync
 	{
 		if (target != null)
 		{
-			Mirrored.Remove(target);
+			ReleaseMirroredObject(target);
 		}
 	}
 
 	public static bool IsMirrored(GameObject attacker)
 	{
-		if (attacker == null || Mirrored.Count == 0)
+		if (attacker == null)
 		{
 			return false;
 		}
-		Transform transform = attacker.transform;
-		int num = 0;
-		while (num < 4 && transform != null)
+		if (Mirrored.Count > 0)
 		{
-			if (Mirrored.Contains(transform.gameObject))
+			Transform transform = attacker.transform;
+			int num = 0;
+			while (num < 4 && transform != null)
 			{
+				if (Mirrored.Contains(transform.gameObject))
+				{
+					return true;
+				}
+				num++;
+				transform = transform.parent;
+			}
+		}
+		if (MpSession.Connected)
+		{
+			Projectile projectile = attacker.GetComponent<Projectile>();
+			if (projectile != null && IsRemoteOwnedEffect(projectile))
+			{
+				ApplyMirroredEffect(projectile);
 				return true;
 			}
-			num++;
-			transform = transform.parent;
 		}
 		return false;
-	}
-
-	private static Type[] EffectTypes()
-	{
-		if (_effectTypes != null)
-		{
-			return _effectTypes;
-		}
-		_effectTypes = (from n in EffectTypeNames
-			select AccessTools.TypeByName(n) into t
-			where t != null && typeof(Component).IsAssignableFrom(t)
-			select t).ToArray();
-		return _effectTypes;
-	}
-
-	private static HashSet<Component> SnapshotEffects()
-	{
-		HashSet<Component> hashSet = new HashSet<Component>();
-		Type[] array = EffectTypes();
-		for (int i = 0; i < array.Length; i++)
-		{
-			UnityEngine.Object[] array2 = UnityEngine.Object.FindObjectsOfType(array[i], includeInactive: true);
-			for (int j = 0; j < array2.Length; j++)
-			{
-				if (array2[j] is Component item)
-				{
-					hashSet.Add(item);
-				}
-			}
-		}
-		return hashSet;
-	}
-
-	private static void MarkNewEffects(HashSet<Component> before)
-	{
-		foreach (Component item in SnapshotEffects())
-		{
-			if (!before.Contains(item))
-			{
-				Mirrored.Add(item.gameObject);
-				if (item is Projectile projectile)
-				{
-					projectile.IsProjectilesParent = true;
-					projectile.Explosive = false;
-					projectile.canParry = false;
-					projectile.CanKnockBack = false;
-				}
-			}
-		}
 	}
 
 	public static void LocalCast(PlayerSpells spells, EquipmentType curseType, bool smallScale)
@@ -315,19 +404,20 @@ internal static class VisualSync
 		}
 	}
 
-	private static void OnCurseCast(NetReader reader)
+	private static void OnCurseCast(RemotePeer peer, NetReader reader)
 	{
 		EquipmentType curseType = (EquipmentType)reader.ReadInt();
 		float angle = reader.ReadFloat();
 		reader.ReadVector3();
 		Vector3 targetPosition = reader.ReadVector3();
-		PlayerFarming remote = Slots.Remote;
+		PlayerFarming remote = (peer != null && peer.Slot > 0) ? ResolveRemoteCharacter(peer.Slot) : Slots.Remote;
 		if (remote == null || remote.playerSpells == null)
 		{
 			return;
 		}
+		bool previousReplaying = Replaying;
 		Replaying = true;
-		_mirroringUntil = Time.unscaledTime + 0.5f;
+		MirrorPool.EnterMirrorScope();
 		try
 		{
 			remote.playerSpells.targetPosition = targetPosition;
@@ -339,23 +429,16 @@ internal static class VisualSync
 		}
 		finally
 		{
-			Replaying = false;
+			MirrorPool.ExitMirrorScope();
+			Replaying = previousReplaying;
 		}
 	}
 
 	public static void EffectAppeared(Component effect)
 	{
-		if (!(effect == null) && !(Time.unscaledTime > _mirroringUntil))
+		if (effect != null && MirrorPool.ShouldMarkOnAppear(IsRemoteOwnedEffect(effect)))
 		{
-			Mirrored.Add(effect.gameObject);
-			if (effect is Projectile projectile)
-			{
-				projectile.IsProjectilesParent = true;
-				projectile.Explosive = false;
-				projectile.canParry = false;
-				projectile.CanKnockBack = false;
-			}
-			Diagnostics.Count("curse-effect-marked");
+			ApplyMirroredEffect(effect);
 		}
 	}
 
@@ -608,7 +691,7 @@ internal static class VisualSync
 
 	public static void HostProjectileTick(Projectile projectile)
 	{
-		if (MpSession.IsHost && MpSession.Connected && !(projectile == null) && !HostIds.ContainsKey(projectile) && !projectile.IsProjectilesParent && projectile.team == Health.Team.Team2)
+		if (MpSession.IsHost && MpSession.Connected && !(projectile == null) && !HostIds.ContainsKey(projectile) && !Mirrored.Contains(projectile.gameObject) && !projectile.IsProjectilesParent && projectile.team == Health.Team.Team2)
 		{
 			int id = ++_nextProjectileId;
 			HostIds[projectile] = id;
@@ -866,6 +949,7 @@ internal static class VisualSync
 			return;
 		}
 		SafeStopLoop(projectile.LoopedSound);
+		ReleaseMirroredObject(projectile.gameObject);
 		if (MpSession.IsHost && HostIds.TryGetValue(projectile, out var id))
 		{
 			HostIds.Remove(projectile);
@@ -878,13 +962,8 @@ internal static class VisualSync
 				}, reliable: true);
 			}
 		}
-		else
+		else if (MpSession.IsClient)
 		{
-			if (!MpSession.IsClient)
-			{
-				return;
-			}
-			Mirrored.Remove(projectile.gameObject);
 			foreach (int item in (from pair in Clones
 				where pair.Value == projectile.gameObject
 				select pair.Key).ToList())
@@ -925,13 +1004,24 @@ internal static class VisualSync
 		try
 		{
 			Transform parent = ((GenerateRoom.Instance != null) ? GenerateRoom.Instance.transform : null);
-			GameObject gameObject2 = ObjectPool.Spawn(gameObject, parent);
+			GameObject gameObject2;
+			MirrorPool.EnterMirrorScope();
+			try
+			{
+				gameObject2 = ObjectPool.Spawn(gameObject, parent);
+			}
+			finally
+			{
+				MirrorPool.ExitMirrorScope();
+			}
 			Projectile component = gameObject2.GetComponent<Projectile>();
 			if (component == null)
 			{
+				ReleaseMirroredObject(gameObject2);
 				ObjectPool.Recycle(gameObject2);
 				return;
 			}
+			CaptureProjectileFlagsIfNeeded(component);
 			gameObject2.transform.position = position;
 			gameObject2.transform.localScale = Vector3.one * ((num > 0f) ? num : 1f);
 			component.Angle = angle;
@@ -947,6 +1037,8 @@ internal static class VisualSync
 			component.temporaryHomeInOnTarget = false;
 			component.angleNoiseAmplitude = 0f;
 			Mirrored.Add(gameObject2);
+			MirrorPool.Mark(gameObject2.GetInstanceID());
+			MirroredEffectLease.Attach(gameObject2);
 			Clones[key] = gameObject2;
 		}
 		catch (Exception ex)
@@ -964,7 +1056,7 @@ internal static class VisualSync
 			if (value != null)
 			{
 				StopObjectAudioLoops(value);
-				Mirrored.Remove(value);
+				ReleaseMirroredObject(value);
 				if (value.activeInHierarchy)
 				{
 					ObjectPool.Recycle(value);
