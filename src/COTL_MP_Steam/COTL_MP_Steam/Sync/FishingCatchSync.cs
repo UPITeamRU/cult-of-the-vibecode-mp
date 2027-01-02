@@ -17,15 +17,15 @@ internal static class FishingCatchSync
 {
 	private static List<(Item type, int quantity)> _capture;
 	private static uint _sequence;
-	private static RoomActionSequence _requests = new();
+	private static readonly Dictionary<byte, RoomActionSequence> _requestsBySlot = new();
 
 	internal static void Register()
 	{
-		MpSession.Register(MsgId.FishingCatch, Receive);
+		MpSession.Register(MsgId.FishingCatch, (RemotePeer peer, NetReader reader) => Receive(peer, reader));
 		MpSession.OnStopped += () =>
 		{
 			_sequence = 0;
-			_requests = new();
+			_requestsBySlot.Clear();
 			_capture = null;
 		};
 	}
@@ -71,8 +71,10 @@ internal static class FishingCatchSync
 				{
 					sent = true;
 					uint sequence = ++_sequence;
+					byte senderSlot = MpSession.LocalSlot;
 					MpSession.Send(MsgId.FishingCatch, w =>
 					{
+						w.WriteByte(senderSlot);
 						w.WriteUInt(epoch);
 						w.WriteUInt(sequence);
 						w.WriteVector3(spot.transform.position);
@@ -104,16 +106,19 @@ internal static class FishingCatchSync
 		return false;
 	}
 
-	private static void Receive(NetReader reader)
+	private static void Receive(RemotePeer peer, NetReader reader)
 	{
 		if (!MpSession.IsHost || !MpSession.Connected || DataManager.Instance == null)
 			return;
+		byte senderSlot = reader.ReadByte();
 		uint epoch = reader.ReadUInt(), sequence = reader.ReadUInt();
 		Vector3 position = reader.ReadVector3();
 		int count = reader.ReadByte();
+		// Any guest at the spot may report a catch: the sender is the peer the message came from.
+		PlayerFarming catcher = Slots.ForSlot(senderSlot) ?? Slots.Remote;
 		var spot = Interaction_Fishing.Instance;
-		if (spot == null || Slots.Remote == null || !(Vector2.Distance(spot.transform.position, position) <= 1f) ||
-			!(Vector2.Distance(Slots.Remote.transform.position, position) <= 8f) ||
+		if (spot == null || catcher == null || !(Vector2.Distance(spot.transform.position, position) <= 1f) ||
+			!(Vector2.Distance(catcher.transform.position, position) <= 8f) ||
 			count > (FollowerBrainStats.IsFishing ? 3 : 1) || reader.Remaining != count * 8)
 			return;
 		int max = 2;
@@ -129,7 +134,7 @@ internal static class FishingCatchSync
 				return;
 			rewards[i] = (type, quantity);
 		}
-		if (!_requests.Accept(MpSession.RoomEpoch, epoch, sequence))
+		if (!GetRequests(senderSlot).Accept(MpSession.RoomEpoch, epoch, sequence))
 			return;
 		var data = DataManager.Instance;
 		foreach (var reward in rewards)
@@ -141,6 +146,16 @@ internal static class FishingCatchSync
 		data.FishCaughtTotal++;
 		InventorySync.MarkDirty();
 		ProgressSync.PushSoon();
-		MpLog.Info($"guest fishing catch {sequence} credited ({count} fish stacks)");
+		MpLog.Info($"guest fishing catch {sequence} from slot {senderSlot} credited ({count} fish stacks)");
+	}
+
+	private static RoomActionSequence GetRequests(byte slot)
+	{
+		if (!_requestsBySlot.TryGetValue(slot, out RoomActionSequence seq))
+		{
+			seq = new RoomActionSequence();
+			_requestsBySlot[slot] = seq;
+		}
+		return seq;
 	}
 }

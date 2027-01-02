@@ -148,5 +148,9 @@ internal enum MsgId : byte
 	BaseWeeds = 166,
 	BerryProgress = 167,
 	RelicLesson = 168,
-	FishingCatch = 169
+	FishingCatch = 169,
+	PartyRoster = 170,
+	PlayerSnapshotRelayed = 171,
+	PlayerTrackRelayed = 172,
+	PlayerAnimationRelayed = 173
 }

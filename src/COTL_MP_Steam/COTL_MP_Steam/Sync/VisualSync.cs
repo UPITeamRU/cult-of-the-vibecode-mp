@@ -98,7 +98,8 @@ internal static class VisualSync
 	{
 		MpSession.Register(MsgId.CurseCast, OnCurseCast);
 		MpSession.Register(MsgId.Swipe, OnSwipe);
-		MpSession.Register(MsgId.PlayerTrack, OnPlayerTrack);
+		MpSession.Register(MsgId.PlayerTrack, (RemotePeer peer, NetReader reader) => OnPlayerTrack(peer, reader));
+		MpSession.Register(MsgId.PlayerTrackRelayed, OnTrackRelayed);
 		MpSession.Register(MsgId.ProjectileSpawn, OnProjectileSpawn);
 		MpSession.Register(MsgId.ProjectileGone, OnProjectileGone);
 		MpSession.Register(MsgId.ProjectileMove, OnProjectileMove);
@@ -492,8 +493,10 @@ internal static class VisualSync
 			_lastTrack = current;
 			bool loop = current.Loop;
 			byte state = (byte)((local.state != null) ? local.state.CURRENT_STATE : StateMachine.State.Idle);
+			byte senderSlot = (byte)(MpSession.IsClient ? MpSession.LocalSlot : 0);
 			MpSession.Send(MsgId.PlayerTrack, (NetWriter w) =>
 			{
+				w.WriteByte(senderSlot);
 				w.WriteString(name);
 				w.WriteBool(loop);
 				w.WriteByte(state);
@@ -501,16 +504,66 @@ internal static class VisualSync
 		}
 	}
 
-	private static void OnPlayerTrack(NetReader reader)
+	private static void OnPlayerTrack(RemotePeer peer, NetReader reader)
 	{
+		byte senderSlot = reader.ReadByte();
 		string text = reader.ReadString();
 		bool flag = reader.ReadBool();
 		StateMachine.State state = (StateMachine.State)reader.ReadByte();
-		PlayerFarming remote = Slots.Remote;
+		if (MpSession.IsHost && senderSlot != 0)
+		{
+			// Fan a guest's animation track out to the other guests.
+			MpSession.SendExcept(peer, MsgId.PlayerTrackRelayed, (NetWriter w) =>
+			{
+				w.WriteByte(senderSlot);
+				w.WriteString(text);
+				w.WriteBool(flag);
+				w.WriteByte((byte)state);
+			}, reliable: true);
+		}
+		PlayerFarming remote = ResolveRemoteCharacter(senderSlot);
 		if (remote == null || remote.Spine == null || remote.Spine.AnimationState == null || remote.state == null)
 		{
 			return;
 		}
+		ApplyTrack(remote, text, flag, state);
+	}
+
+	private static PlayerFarming ResolveRemoteCharacter(byte senderSlot)
+	{
+		int localIndex = PartySync.Layout.LocalIndexFor(senderSlot);
+		if (localIndex < 0 || PlayerFarming.players == null || localIndex >= PlayerFarming.players.Count)
+		{
+			return Slots.Remote;
+		}
+		PlayerFarming candidate = PlayerFarming.players[localIndex];
+		if (candidate == null || candidate == Slots.Local)
+		{
+			return Slots.Remote;
+		}
+		return candidate;
+	}
+
+	private static void OnTrackRelayed(NetReader reader)
+	{
+		byte fromSlot = reader.ReadByte();
+		string text = reader.ReadString();
+		bool flag = reader.ReadBool();
+		StateMachine.State state = (StateMachine.State)reader.ReadByte();
+		if (!MpSession.IsClient || fromSlot == 0)
+		{
+			return;
+		}
+		PlayerFarming remote = ResolveRemoteCharacter(fromSlot);
+		if (remote == null || remote.Spine == null || remote.Spine.AnimationState == null || remote.state == null)
+		{
+			return;
+		}
+		ApplyTrack(remote, text, flag, state);
+	}
+
+	private static void ApplyTrack(PlayerFarming remote, string text, bool flag, StateMachine.State state)
+	{
 		switch (state)
 		{
 		case StateMachine.State.Idle:

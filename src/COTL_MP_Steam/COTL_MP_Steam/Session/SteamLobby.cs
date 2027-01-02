@@ -119,7 +119,8 @@ internal sealed class SteamLobby
 	{
 		if (!InLobby)
 		{
-			SteamAPICall_t hAPICall = SteamMatchmaking.CreateLobby(ELobbyType.k_ELobbyTypeFriendsOnly, 2);
+			int partySize = Plugin.PartySize;
+			SteamAPICall_t hAPICall = SteamMatchmaking.CreateLobby(ELobbyType.k_ELobbyTypeFriendsOnly, partySize);
 			_createResult.Set(hAPICall);
 		}
 	}

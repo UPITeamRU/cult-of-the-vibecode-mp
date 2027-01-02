@@ -10,13 +10,10 @@ internal static class PuppetPatches
 {
 	private static bool IsPuppetPart(Component part)
 	{
-		if (!MpSession.Active) return false;
-		PlayerFarming remote = Slots.Remote;
-		if (remote != null && part != null)
-		{
-			return part.gameObject == remote.gameObject;
-		}
-		return false;
+		if (!MpSession.Active || part == null) return false;
+		// With 3-4 players there is more than one puppet; every character that is not ours is a puppet.
+		PlayerFarming owner = part.GetComponentInParent<PlayerFarming>(includeInactive: true);
+		return owner != null && Slots.IsRemote(owner);
 	}
 
 	[HarmonyPrefix]
@@ -88,10 +85,10 @@ internal static class PuppetPatches
 		{
 			return true;
 		}
-		// Allow UnitObject.FixedUpdate while a local scripted GoToAndStop is active on the puppet
+		// Allow UnitObject.FixedUpdate while a local scripted GoToAndStop is active on this puppet
 		// (e.g., room-entry walk-in callbacks) so it reaches its waypoint instead of stalling.
-		PlayerFarming remote = Slots.Remote;
-		return remote != null && remote.GoToAndStopping;
+		PlayerFarming owner = __instance.GetComponentInParent<PlayerFarming>(includeInactive: true);
+		return owner != null && owner.GoToAndStopping;
 	}
 
 	[HarmonyPostfix]

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using COTL_MP_Steam.Core.Math;
+using COTL_MP_Steam.Core.Sync;
 using COTL_MP_Steam.Session;
 using MMBiomeGeneration;
 using UnityEngine;
@@ -10,13 +11,84 @@ internal static class Slots
 {
 	internal static bool AllowRemoval;
 
-	public static int LocalIndex => MpSession.IsClient ? 1 : 0;
+	/// <summary>Host is the lamb (index 0), guests are goats at the slots the host gave them (1..3).</summary>
+	public static int LocalIndex => MpSession.IsClient ? (int)MpSession.LocalSlot : 0;
 
+	/// <summary>First remote player's slot index (kept for the 2-player paths).</summary>
 	public static int RemoteIndex => (!MpSession.IsClient) ? 1 : 0;
 
 	public static PlayerFarming Local => Find(!MpSession.IsClient);
 
 	public static PlayerFarming Remote => Find(MpSession.IsClient);
+
+	/// <summary>All character slots that belong to other machines (puppets), in slot order.</summary>
+	public static List<PlayerFarming> RemotePlayers()
+	{
+		List<PlayerFarming> result = new List<PlayerFarming>();
+		List<PlayerFarming> players = PlayerFarming.players;
+		if (!MpSession.Active || players == null)
+		{
+			return result;
+		}
+		PlayerFarming local = Local;
+		for (int i = 0; i < players.Count; i++)
+		{
+			PlayerFarming p = players[i];
+			if (p != null && p != local)
+			{
+				result.Add(p);
+			}
+		}
+		return result;
+	}
+
+	/// <summary>Character in a given host-assigned slot (0 = host, 1..3 = guests), or null.</summary>
+	public static PlayerFarming ForSlot(int slot)
+	{
+		List<PlayerFarming> players = PlayerFarming.players;
+		if (players == null || slot < 0)
+		{
+			return null;
+		}
+		if (MpSession.IsClient)
+		{
+			// Guest: the network slot maps onto a local character index (own goat is always index 1).
+			int localIndex = PartySync.Layout.LocalIndexFor(slot);
+			if (localIndex < 0 || localIndex >= players.Count)
+			{
+				return null;
+			}
+			return players[localIndex];
+		}
+		for (int i = 0; i < players.Count; i++)
+		{
+			PlayerFarming p = players[i];
+			if (p != null && p.playerID == slot)
+			{
+				return p;
+			}
+		}
+		return null;
+	}
+
+	/// <summary>Host-assigned slot of a character (0 for the lamb/host, 1..3 for guests).</summary>
+	public static int SlotOf(PlayerFarming player)
+	{
+		if (player == null)
+		{
+			return -1;
+		}
+		if (player == Local)
+		{
+			return LocalIndex;
+		}
+		if (MpSession.IsClient && PlayerFarming.players != null)
+		{
+			int index = PlayerFarming.players.IndexOf(player);
+			return index >= 0 ? PartySync.Layout.NetworkSlotFor(index) : player.playerID;
+		}
+		return player.playerID;
+	}
 
 	public static bool InPlayableScene
 	{
@@ -54,10 +126,11 @@ internal static class Slots
 		{
 			return false;
 		}
-		PlayerFarming remote = Remote;
-		if (remote != null)
+		// With 2-4 players every character that is not our own is a puppet driven by a remote machine.
+		PlayerFarming local = Local;
+		if (local != null)
 		{
-			return remote == player;
+			return local != player;
 		}
 		// Even before both players exist, role uniquely determines which character is remote.
 		return player.isLamb == MpSession.IsClient;
@@ -218,16 +291,51 @@ internal static class Slots
 			return;
 		}
 		CoopManager.Instance.temporaryDisableRemoval = true;
-		if (PlayerFarming.playersCount >= 2)
+		CoopManager.CoopActive = true;
+		if (MpSession.IsClient)
 		{
-			MpLog.Info("remote slot already present");
+			// A client keeps the host's lamb as its puppet (index 0); its own goat is spawned by the game
+			// (LocationManager.PlacePlayer) once CoopActive is set, in slot 1.
+			// Extra guests of the same party get local puppets at indices 2..3.
+			foreach (KeyValuePair<int, int> pair in PartySync.Layout.LocalByNet)
+			{
+				int netSlot = pair.Key;
+				int localIndex = pair.Value;
+				if (netSlot == 0 || localIndex <= 1 || localIndex >= PartySlots.MaxSupportedPlayers)
+				{
+					continue;
+				}
+				if (ForSlot(netSlot) != null || (PlayerFarming.players != null && localIndex < PlayerFarming.players.Count && PlayerFarming.players[localIndex] != null))
+				{
+					continue;
+				}
+				CoopManager.Instance.SpawnCoopPlayer(localIndex, playEffects: false);
+				MpLog.Info($"spawning remote guest puppet as local slot {localIndex} (net slot {netSlot})");
+			}
 			PruneRemoteCameraTargets();
 			return;
 		}
-		CoopManager.CoopActive = true;
-		CoopManager.Instance.SpawnCoopPlayer(1, playEffects: false);
+		int spawned = 0;
+		foreach (RemotePeer peer in MpSession.Peers)
+		{
+			if (!peer.Joined || peer.Slot == 0)
+			{
+				continue;
+			}
+			if (ForSlot(peer.Slot) != null)
+			{
+				continue;
+			}
+			// Each connected guest gets its own puppet character in the slot the host assigned.
+			CoopManager.Instance.SpawnCoopPlayer(peer.Slot, playEffects: false);
+			spawned++;
+			MpLog.Info("spawning a remote puppet as slot " + peer.Slot);
+		}
+		if (spawned == 0)
+		{
+			MpLog.Info("remote slot already present");
+		}
 		PruneRemoteCameraTargets();
-		MpLog.Info("spawning the remote player as slot 1");
 	}
 
 	public static void ReleaseRemoteSlot()

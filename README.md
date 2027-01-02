@@ -1,8 +1,12 @@
 # COTL-COOP
 
-Мод для совместной игры в Cult of the Lamb по сети на двух компьютерах. Версия **0.1.2**, сетевой протокол **49**. Проект основан на восстановленном из DLL коде COTL MP Steam 0.1.0 (InfernoDragon0).
+Мод для совместной игры в Cult of the Lamb по сети: хост и до трёх гостей (2–4 игрока). Версия **0.2.0**, сетевой протокол **50**. Проект основан на восстановленном из DLL коде COTL MP Steam 0.1.0 (InfernoDragon0).
 
-У обоих игроков должны совпадать версии игры, COTL_API и обеих DLL мода. Старые сборки 0.1.0 и 0.1.1 с протоколом 49 несовместимы с этой версией.
+У всех игроков должны совпадать версии игры, COTL_API и обеих DLL мода. Старые сборки с протоколом 49 (0.1.0–0.1.2) несовместимы с этой версией.
+
+## Скачивание
+
+Готовая сборка лежит в [Releases](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/releases): архив `COTL-COOP-protocol50.zip`. Скачать могут все, GitHub-аккаунт не нужен.
 
 ## Начало работы
 
@@ -24,8 +28,10 @@ dotnet test tests/COTL_MP_Steam.Tests/COTL_MP_Steam.Tests.csproj -c Release
 ## Установка
 
 1. Закройте игру и сохраните копию старой папки мода вне `BepInEx/plugins`.
-2. После сборки распакуйте `local/release/COTL-COOP-protocol49.zip` в `BepInEx/plugins`. Внутри `COTL_MP_Steam` должны оказаться `COTL_MP_Steam.dll`, `COTL_MP_Steam.Core.dll` и `Assets/Localization/English.language`. Проверьте, что в других подпапках plugins нет второй копии мода.
-3. Хост загружает базу и открывает лобби. Гость подключается из главного меню. В информации о сборке должен отображаться протокол 49.
+2. Распакуйте `COTL-COOP-protocol50.zip` (из Releases или `local/release/`) в `BepInEx/plugins`. Внутри `COTL_MP_Steam` должны оказаться `COTL_MP_Steam.dll`, `COTL_MP_Steam.Core.dll` и `Assets/Localization/English.language`. Проверьте, что в других подпапках plugins нет второй копии мода.
+3. Хост загружает базу и открывает лобби. Гости подключаются из главного меню. В информации о сборке должен отображаться протокол 50.
+
+Число игроков задаёт хост: `[Multiplayer] MaxPlayers` в `BepInEx/config/InfernoDragon0.cotl.COTL_MP_Steam.cfg` — 2, 3 или 4 (по умолчанию 4; ключ появляется после первого запуска).
 
 В разделе `[Gameplay]` настроек мода флаги `GuestCanTriggerDoors` и `GuestCanUseBaseMenus` разрешают гостю запрашивать переходы и пользоваться поддерживаемыми меню. По умолчанию оба включены. Часть сюжетных решений остаётся у хоста. Запись диагностических трасс включается через `[Diagnostics] FlightRecorder = true`.
 
