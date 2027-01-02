@@ -8,10 +8,9 @@
 
 | Автор | Вклад |
 | --- | --- |
-| [@Ratix1](https://github.com/Ratix1) | Первая публикация COTL-COOP 0.1.2, инструменты сборки и тесты синхронизации |
+| [@Ratix1](https://github.com/Ratix1) | Первая публикация COTL-COOP 0.1.2, сборка и тесты. Под именем COTL-COOP Swarm работал над переходами, синхронизацией боя и базы. |
 | [@LegendaryGnom](https://github.com/LegendaryGnom) | Совместная игра на 3–4 человек, слоты игроков и передача состояний между гостями |
 | [@flipflapov](https://github.com/flipflapov) | Синхронизация взрывов, восстановление группы в подземельях, таймер входа и имена игроков |
-| COTL-COOP Swarm | Коллективная подпись команды за работу над переходами, синхронизацией боевых действий, базой и тестами |
 
 [Статистика вкладов на GitHub](https://github.com/UPITeamRU/cult-of-the-vibecode-mp/graphs/contributors)
 
