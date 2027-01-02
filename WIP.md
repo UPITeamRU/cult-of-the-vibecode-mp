@@ -153,6 +153,12 @@
 > - **Проверка:** какие команды/тесты/сценарии прогнаны и их результат.
 > ```
 
+### 2027-01-02 — `main` (`2dfdb28`, тег `v0.2.2-protocol52`) — Antigravity (Gemini)
+- **Закрытые ID:** объединённый релиз **0.2.2** (`fix/offering-fishing-position` `1cbe412`: `P-P1-05..08`; `fix/enemy-ally-puppets` `de8b6c2`: `C-P0-04`, `C-P0-05`, `C-P1-02`, `C-P1-03`; `fix/visual-mirror-pool` `fb60fb6`: `C-P0-01`).
+- **Что изменено:** все три завершённые ветки влиты в `main` без конфликтов по исходному коду, синхронизирован `WIP.md`, создан и запушен тег `v0.2.2-protocol52`, опубликован GitHub Release с архивом `COTL-COOP-protocol52.zip` (`SHA-256: 54acc2d1f8911dcd936b003488096f842454190076e864af4f9fd0f5375d0943`), выполнен деплой в Steam-установку игры (`deploy_mod.ps1 -Deploy`).
+- **Изменения протокола:** `Protocol.Version = 52`, версия мода `0.2.2` (из `1cbe412`).
+- **Проверка:** `.\tools\deploy_mod.ps1 -Build -Package` — 0 ошибок, 0 предупреждений; xUnit `113/113`; `verify_patches.ps1` `442/442` (0 проблем); `flight_diff.py` `13/13`; `udp_chaos_proxy.py` `2/2`. На объединённом `main` в двухклиентной песочнице с 0 расхождений и 0 ошибок в логах пройдены: `S07_EnemyVisibility` (357 кадров), `S10_CoopActivities` (290 кадров), `S11_FirstSnow` (307 кадров). SHA-256 установленных в игру DLL сверены.
+
 ### 2027-01-02 — `fix/offering-fishing-position` (`1cbe412`) — Codex + Antigravity (Gemini)
 - **Закрытые ID:** `P-P1-05`, `P-P1-06`, `P-P1-07`, `P-P1-08`.
 - **Что изменено:**
