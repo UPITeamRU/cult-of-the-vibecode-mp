@@ -62,6 +62,8 @@ public sealed class LocalEnemyRecord
 /// </summary>
 public sealed class EnemyMatchRegistry
 {
+    public const float DefaultPass2MaxRadius = 18f;
+
     private readonly Dictionary<int, HostEnemyRecord> _hostByNetId = new Dictionary<int, HostEnemyRecord>();
     private readonly Dictionary<int, LocalEnemyRecord> _localByKey = new Dictionary<int, LocalEnemyRecord>();
     private readonly HashSet<int> _deadOrGoneNetIds = new HashSet<int>();
@@ -246,29 +248,32 @@ public sealed class EnemyMatchRegistry
     /// <summary>
     /// Performs global greedy minimum-distance 1-to-1 matching across all unbound local enemies
     /// and unbound host spawns of the same cleanPrefabName (matching against both InitialSpawnPos
-    /// and LastSnapshotPos, with unique-boss fallback when a single boss of that prefab exists).
+    /// and LastSnapshotPos, with unique-boss fallback when both local and host are bosses).
+    /// Hidden orphans are never resurrected and bosses are never mixed with non-bosses.
     /// </summary>
-    public int ReconcileAll(float maxMatchRadius = 8f)
+    public int ReconcileAll(float maxMatchRadius = 8f, float pass2MaxRadius = DefaultPass2MaxRadius)
     {
         if (SyncMutants.UseQuantizedHashEnemyIdAndHideOrphans)
             return 0;
 
         float maxRadiusSq = maxMatchRadius * maxMatchRadius;
+        float pass2MaxRadiusSq = pass2MaxRadius * pass2MaxRadius;
         var pass1 = new List<(HostEnemyRecord host, LocalEnemyRecord local, float distSq)>();
 
         foreach (LocalEnemyRecord local in _localByKey.Values)
         {
-            if (local.BoundNetId.HasValue) continue;
+            if (local.BoundNetId.HasValue || local.HiddenAsOrphan) continue;
             foreach (HostEnemyRecord host in _hostByNetId.Values)
             {
                 if (host.BoundLocalKey.HasValue || host.IsDead || host.IsGone) continue;
+                if (local.IsBoss != host.IsBoss) continue;
                 if (!string.Equals(host.CleanPrefabName, local.CleanPrefabName, StringComparison.Ordinal))
                     continue;
 
                 float dInit = NetVec3.SqrDistance2D(local.SpawnPos, host.InitialSpawnPos);
                 float dLive = NetVec3.SqrDistance2D(local.SpawnPos, host.LastSnapshotPos);
                 float best = System.Math.Min(dInit, dLive);
-                bool bossFallback = (local.IsBoss || host.IsBoss);
+                bool bossFallback = local.IsBoss && host.IsBoss;
                 if (best <= maxRadiusSq || bossFallback)
                 {
                     pass1.Add((host, local, best));
@@ -288,21 +293,27 @@ public sealed class EnemyMatchRegistry
             matched++;
         }
 
-        // Pass 2: room-wide greedy min-distance match for any remaining unbound same-prefab enemy
-        // (prevents hiding a valid local enemy AND spawning a duplicate when host moved > 8u before guest loaded)
+        // Pass 2: bounded room-wide greedy min-distance match for remaining visible unbound same-prefab enemies
+        // (prevents hiding a valid local enemy AND spawning a duplicate when host moved > maxMatchRadius before guest loaded,
+        // while refusing to resurrect HiddenAsOrphan entries or match across unbounded distances / boss classes).
         var pass2 = new List<(HostEnemyRecord host, LocalEnemyRecord local, float distSq)>();
         foreach (LocalEnemyRecord local in _localByKey.Values)
         {
-            if (local.BoundNetId.HasValue) continue;
+            if (local.BoundNetId.HasValue || local.HiddenAsOrphan) continue;
             foreach (HostEnemyRecord host in _hostByNetId.Values)
             {
                 if (host.BoundLocalKey.HasValue || host.IsDead || host.IsGone) continue;
+                if (local.IsBoss != host.IsBoss) continue;
                 if (!string.Equals(host.CleanPrefabName, local.CleanPrefabName, StringComparison.Ordinal))
                     continue;
 
                 float dInit = NetVec3.SqrDistance2D(local.SpawnPos, host.InitialSpawnPos);
                 float dLive = NetVec3.SqrDistance2D(local.SpawnPos, host.LastSnapshotPos);
-                pass2.Add((host, local, System.Math.Min(dInit, dLive)));
+                float best = System.Math.Min(dInit, dLive);
+                if (best <= pass2MaxRadiusSq)
+                {
+                    pass2.Add((host, local, best));
+                }
             }
         }
 
@@ -361,7 +372,7 @@ public sealed class EnemyMatchRegistry
     /// Determines whether an unbound local enemy should be hidden as an orphan.
     /// INVARIANT: Bosses are NEVER hidden by orphan timers (unless mutant enabled).
     /// </summary>
-    public bool ShouldHideOrphan(int localKey, double now, double orphanSeconds = 4.0)
+    public bool ShouldHideOrphan(int localKey, double now, double orphanSeconds = 4.0, float pass2MaxRadius = DefaultPass2MaxRadius)
     {
         if (!_localByKey.TryGetValue(localKey, out LocalEnemyRecord local))
             return false;
@@ -379,13 +390,20 @@ public sealed class EnemyMatchRegistry
         if (local.IsBoss)
             return false;
 
-        // Also never hide if an unbound host spawn of the same prefab exists (reconcile instead).
+        // Also never hide if a matchable unbound host spawn of the same prefab and boss class exists within pass2 range.
+        float pass2MaxRadiusSq = pass2MaxRadius * pass2MaxRadius;
         foreach (HostEnemyRecord host in _hostByNetId.Values)
         {
             if (!host.BoundLocalKey.HasValue && !host.IsDead && !host.IsGone &&
+                host.IsBoss == local.IsBoss &&
                 string.Equals(host.CleanPrefabName, local.CleanPrefabName, StringComparison.Ordinal))
             {
-                return false;
+                float dInit = NetVec3.SqrDistance2D(local.SpawnPos, host.InitialSpawnPos);
+                float dLive = NetVec3.SqrDistance2D(local.SpawnPos, host.LastSnapshotPos);
+                if (System.Math.Min(dInit, dLive) <= pass2MaxRadiusSq)
+                {
+                    return false;
+                }
             }
         }
 

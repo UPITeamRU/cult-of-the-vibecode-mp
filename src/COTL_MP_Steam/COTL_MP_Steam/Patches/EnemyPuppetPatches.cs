@@ -55,6 +55,78 @@ internal static class EnemyPuppetPatches
 }
 
 [HarmonyPatch]
+internal static class EnemyPuppetOnEnablePatches
+{
+	private static IEnumerable<MethodBase> TargetMethods()
+	{
+		Assembly assembly = typeof(UnitObject).Assembly;
+		Type[] types = assembly.GetTypes();
+		foreach (Type type in types)
+		{
+			if (type == typeof(UnitObject) || !typeof(UnitObject).IsAssignableFrom(type) || typeof(PlayerFarming).IsAssignableFrom(type))
+			{
+				continue;
+			}
+			MethodInfo method = type.GetMethod("OnEnable", BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+			if (method != null && !method.IsAbstract && !method.ContainsGenericParameters)
+			{
+				yield return method;
+			}
+		}
+	}
+
+	[HarmonyPrefix]
+	private static void MarkPuppetBeforeSubclassOnEnable(UnitObject __instance)
+	{
+		if (__instance == null)
+		{
+			return;
+		}
+		if (AllySync.IsSpawningPuppet)
+		{
+			AllySync.MarkPuppetEarly(__instance);
+			return;
+		}
+		EnemySync.MarkGuestPuppetEarly(__instance);
+	}
+}
+
+[HarmonyPatch]
+internal static class EnemyPuppetOnHitPatches
+{
+	private static IEnumerable<MethodBase> TargetMethods()
+	{
+		Assembly assembly = typeof(UnitObject).Assembly;
+		Type[] types = assembly.GetTypes();
+		foreach (Type type in types)
+		{
+			if (type == typeof(UnitObject) || !typeof(UnitObject).IsAssignableFrom(type) || typeof(PlayerFarming).IsAssignableFrom(type))
+			{
+				continue;
+			}
+			MethodInfo[] methods = type.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+			foreach (MethodInfo method in methods)
+			{
+				if (method.Name == "OnHit" && !method.IsAbstract && !method.ContainsGenericParameters && method.GetParameters().Length == 4)
+				{
+					yield return method;
+				}
+			}
+		}
+	}
+
+	[HarmonyPrefix]
+	private static bool PuppetsDoNotRunLocalOnHit(UnitObject __instance)
+	{
+		if (__instance == null)
+		{
+			return true;
+		}
+		return !EnemySync.IsPuppet(__instance) && !AllySync.IsPuppet(__instance);
+	}
+}
+
+[HarmonyPatch]
 internal static class EnemySpawnerPuppetPatches
 {
 	private static bool ShouldSuppressGuestSpawner(EnemySpawningEnemies spawner)

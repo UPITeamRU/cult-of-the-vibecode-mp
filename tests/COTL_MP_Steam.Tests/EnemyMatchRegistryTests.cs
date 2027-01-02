@@ -215,4 +215,66 @@ public sealed class EnemyMatchRegistryTests
         Assert.Equal(77, matched);
         Assert.False(guestReg.ShouldHideOrphan(601, now: 10.0));
     }
+
+    [Fact]
+    public void ReconcileNeverResurrectsHiddenOrphan()
+    {
+        using var scope = new MutantScope();
+        var guestReg = new EnemyMatchRegistry();
+        guestReg.AdvanceEpoch(12);
+
+        // Guest spawns an extra local enemy that has no matching host spawn and is hidden as an orphan.
+        Assert.Null(guestReg.RegisterGuestLocalEnemy(701, "Enemy Forest Hopper", new NetVec3(0f, 0f, 0f), isBoss: false, now: 0.0));
+        Assert.True(guestReg.ShouldHideOrphan(701, now: 5.0, orphanSeconds: 4.0));
+        Assert.Equal(1, guestReg.CountHiddenOrphans());
+
+        // Later the host summons the same prefab both nearby (pass1 range) and across the room (pass2 range).
+        Assert.True(guestReg.OnHostEnemySpawn(81, 12, "Enemy Forest Hopper", new NetVec3(1f, 0f, 0f), isBoss: false, now: 6.0));
+        Assert.True(guestReg.OnHostEnemySpawn(82, 12, "Enemy Forest Hopper", new NetVec3(12f, 0f, 0f), isBoss: false, now: 6.0));
+
+        Assert.Equal(0, guestReg.ReconcileAll(maxMatchRadius: 8f));
+        Assert.False(guestReg.TryGetNetId(701, out _));
+        Assert.False(guestReg.TryGetLocalKey(81, out _));
+        Assert.False(guestReg.TryGetLocalKey(82, out _));
+        Assert.Equal(1, guestReg.CountHiddenOrphans());
+    }
+
+    [Fact]
+    public void Pass2RejectsMatchesBeyondDistanceCapAndAllowsOrphanHide()
+    {
+        using var scope = new MutantScope();
+        var guestReg = new EnemyMatchRegistry();
+        guestReg.AdvanceEpoch(13);
+
+        // Host enemy is 22u away (> DefaultPass2MaxRadius = 18u): must not bind to an unrelated local enemy.
+        Assert.True(guestReg.OnHostEnemySpawn(91, 13, "Enemy Forest Scamp", new NetVec3(22f, 0f, 0f), isBoss: false, now: 0.0));
+        Assert.Null(guestReg.RegisterGuestLocalEnemy(711, "Enemy Forest Scamp", new NetVec3(0f, 0f, 0f), isBoss: false, now: 0.2, maxMatchRadius: 8f));
+        Assert.Equal(0, guestReg.ReconcileAll(maxMatchRadius: 8f));
+
+        // Because the distant host spawn is outside pass2 range, the unbound local enemy can still be hidden as an orphan.
+        Assert.True(guestReg.ShouldHideOrphan(711, now: 5.0, orphanSeconds: 4.0));
+    }
+
+    [Fact]
+    public void BossFallbackNeverMixesBossWithRegularEnemy()
+    {
+        using var scope = new MutantScope();
+        var guestReg = new EnemyMatchRegistry();
+        guestReg.AdvanceEpoch(14);
+
+        // Same prefab name used by both a boss and a regular enemy: neither pass1 nor pass2 may cross-bind them.
+        Assert.True(guestReg.OnHostEnemySpawn(101, 14, "Enemy Bat", new NetVec3(0f, 0f, 0f), isBoss: true, now: 0.0));
+        Assert.Null(guestReg.RegisterGuestLocalEnemy(801, "Enemy Bat", new NetVec3(0.2f, 0f, 0f), isBoss: false, now: 0.1));
+        Assert.Equal(0, guestReg.ReconcileAll(maxMatchRadius: 8f));
+        Assert.False(guestReg.TryGetNetId(801, out _));
+
+        // Reverse direction: local boss must not bind to regular host enemy either.
+        Assert.True(guestReg.OnHostEnemySpawn(102, 14, "Enemy Bat", new NetVec3(20f, 0f, 0f), isBoss: false, now: 0.2));
+        Assert.Equal(101, guestReg.RegisterGuestLocalEnemy(802, "Enemy Bat", new NetVec3(19.9f, 0f, 0f), isBoss: true, now: 0.3));
+
+        // Boss bound to boss (101 <-> 802 across room via bossFallback); regular local (801) stayed separate from host boss.
+        Assert.True(guestReg.TryGetLocalKey(101, out int bossLocal) && bossLocal == 802);
+        Assert.False(guestReg.TryGetNetId(801, out _));
+        Assert.True(guestReg.ShouldHideOrphan(801, now: 5.0, orphanSeconds: 4.0));
+    }
 }
