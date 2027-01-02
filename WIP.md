@@ -13,7 +13,7 @@
 
 | Ветка | Кто | ID задач | Затрагиваемые файлы / подсистемы | Начато | Заметки |
 |---|---|---|---|---|---|
-| *(свободно)* | — | — | — | — | — |
+| `fix/editor-transfer` | Codex (flipflapov) | `S-P1-04` | EditorSync.cs, Core/Sync/EditorTransfers.cs, EditorTransfersTests.cs | 2027-01-02 | Сборка данных по отправителям, очистка и лимиты |
 
 ## Чеклист находок из аудита (Protocol 49 / коммит `6531478`)
 
@@ -110,7 +110,7 @@
 - [ ] `S-P1-01` [P1] `DlcOwnershipPatches.MirrorHostOwnership` отбрасывает `appId` и выдаёт все 29 DLC
 - [ ] `S-P1-02` [P1] Частичные сбросы в `SaveHandoff.Reset()` и `SaveHandoff.Apply()`
 - [ ] `S-P1-03` [P1] `KnucklebonesSync`: глобальный перехват `BoolUtilities.RandomBool()`, 60s мёртвые циклы, нет эпохи/фичи
-- [ ] `S-P1-04` [P1] Переполнение `int` в чанках `SaveHandoff`/`EditorSync`, утечка blob-ов и накопление `ExpectedFiles`
+- [~] `S-P1-04` [P1] Переполнение `int` в чанках `SaveHandoff`/`EditorSync`, утечка blob-ов и накопление `ExpectedFiles`
 - [ ] `S-P1-05` [P1] `ApiParity.OnTable` падает без `'_'` и `SaveRemap.WalkDictionary` молча теряет коллизии
 - [ ] `S-P1-06` [P1] `tools/verify_patches.ps1` пропускает 8 динамических `TargetMethod(s)` классов и не ловит конфликты/приоритеты
 - [ ] `S-P1-07` [P1] `tests/COTL_MP_Steam.Tests` покрывает только `COTL_MP_Steam.Core`
