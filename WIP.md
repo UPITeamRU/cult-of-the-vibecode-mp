@@ -155,6 +155,13 @@
 > - **Проверка:** какие команды/тесты/сценарии прогнаны и их результат.
 > ```
 
+### 2027-01-02 — v0.2.3-protocol52 — flipflapov
+- **Закрытые ID** — R-023.
+- **Что изменено** — версия плагина и сборки в Plugin.cs, AssemblyInfo.cs и README.md. Включены исправления P-P0-04 и P-P1-09 из PR #3.
+- **Изменения протокола** — нет, 52.
+- **Проверка** — сборка Release, xUnit, проверка Harmony и упаковка.
+- сделано by flipflapov
+
 ### 2027-01-02 — `fix/party-dungeon-ready` — Codex (funma)
 - **Закрытые ID** — P-P0-04, P-P1-09.
 - **Что изменено** — PlayerSync и Slots восстанавливают недостающих участников на хосте и гостях. PartyArrival, ArrivalWindow, DungeonSync и BaseRoomSync ждут свежих состояний до 12 секунд перед следующей дверью. SpawnPointResolver разделяет точки входа. PartySync, MpSession, Presence и NameTag показывают имена и цвета по слотам. Добавлены тесты, диагностика FlightRecorder, сценарий S12 и документация.
